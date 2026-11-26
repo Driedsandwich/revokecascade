@@ -1,0 +1,29 @@
+{
+  "name": "revokecascade",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "cli": "node agent/cli.ts",
+    "mcp": "node agent/mcp.ts",
+    "demo": "node measure/demo.ts",
+    "typecheck": "tsc --noEmit",
+    "test:node": "node --test agent/*.test.ts",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "viem": "2.58.6",
+    "zod": "4.6.7"
+  },
+  "bin": {
+    "revokecascade": "dist/agent/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.17",
+    "typescript": "5.9.3"
+  }
+}
