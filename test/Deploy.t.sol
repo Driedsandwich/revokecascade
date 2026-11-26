@@ -11,7 +11,7 @@ import {
     TestnetScript
 } from "../script/Deploy.s.sol";
 import {CascadeReactive} from "../src/CascadeReactive.sol";
-import {DemoToken} from "../src/DemoToken.sol";
+import {DemoToken} from "../src/DemoAsset.sol";
 import {ManagedAllowance} from "../src/ManagedAllowance.sol";
 import {RoleVault} from "../src/RoleVault.sol";
 import {Roster} from "../src/Roster.sol";

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {IERC20} from "./DemoToken.sol";
+import {IERC20} from "./DemoAsset.sol";
 import {ManagedPermission} from "./ManagedPermission.sol";
 
 /// @notice Owns the tokens it approves. Each subject gets one fixed, finite allowance.

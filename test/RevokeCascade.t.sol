@@ -5,7 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
 import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
 import {CascadeFixture, MockBilling, MockCallbackProxy, TestTransport} from "./CascadeFixture.sol";
-import {DemoToken, IERC20} from "../src/DemoToken.sol";
+import {DemoToken, IERC20} from "../src/DemoAsset.sol";
 import {ManagedPermission} from "../src/ManagedPermission.sol";
 import {ManagedAllowance} from "../src/ManagedAllowance.sol";
 import {RoleVault} from "../src/RoleVault.sol";

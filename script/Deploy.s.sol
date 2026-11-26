@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 import {Script} from "forge-std/Script.sol";
 import {AbstractPayer} from "reactive-lib/abstract-base/AbstractPayer.sol";
 import {CascadeReactive} from "../src/CascadeReactive.sol";
-import {DemoToken} from "../src/DemoToken.sol";
+import {DemoToken} from "../src/DemoAsset.sol";
 import {ManagedAllowance} from "../src/ManagedAllowance.sol";
 import {RoleVault} from "../src/RoleVault.sol";
 import {Roster} from "../src/Roster.sol";

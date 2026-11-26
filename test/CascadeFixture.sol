@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
 import {CascadeReactive} from "../src/CascadeReactive.sol";
-import {DemoToken} from "../src/DemoToken.sol";
+import {DemoToken} from "../src/DemoAsset.sol";
 import {ManagedAllowance} from "../src/ManagedAllowance.sol";
 import {RoleVault} from "../src/RoleVault.sol";
 import {Roster} from "../src/Roster.sol";
