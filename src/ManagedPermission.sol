@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
-import {AbstractCallback} from "reactive-lib/abstract-base/AbstractCallback.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 
 abstract contract ManagedPermission is AbstractCallback {
     error AddressRequired();
+    error OwnerOnly();
 
     enum State {
         Unseen,
@@ -21,15 +23,20 @@ abstract contract ManagedPermission is AbstractCallback {
     event GrantApplied(address indexed subject);
     event RevocationApplied(address indexed subject, uint64 indexed attempt, uint64 revokedAt);
 
+    address public immutable owner;
     mapping(address subject => Permission) public permissions;
 
-    constructor(address proxy, address reactiveDeployer) payable AbstractCallback(proxy) {
-        if (proxy == address(0) || reactiveDeployer == address(0)) revert AddressRequired();
-        // The callback proxy identifies the Reactive deployer in the first ABI argument.
-        rvm_id = reactiveDeployer;
+    constructor(IPayable proxy_, address reactive_) payable AbstractCallback(proxy_, reactive_) {
+        if (address(proxy_) == address(0) || reactive_ == address(0)) revert AddressRequired();
+        owner = msg.sender;
     }
 
-    function grant(address rvmId, address subject) external authorizedSenderOnly rvmIdOnly(rvmId) {
+    function coverDebt() external {
+        if (msg.sender != owner) revert OwnerOnly();
+        _coverDebt();
+    }
+
+    function grant(address reactive_, address subject) external onlyServiceProvider onlyCallbackSender(reactive_) {
         Permission storage permission = permissions[subject];
         if (permission.state != State.Unseen) return;
         permission.state = State.Granted;
@@ -37,7 +44,11 @@ abstract contract ManagedPermission is AbstractCallback {
         emit GrantApplied(subject);
     }
 
-    function revoke(address rvmId, address subject, uint64 attempt) external authorizedSenderOnly rvmIdOnly(rvmId) {
+    function revoke(address reactive_, address subject, uint64 attempt)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(reactive_)
+    {
         Permission storage permission = permissions[subject];
         if (attempt <= permission.lastAttempt) return;
         bool first = permission.state != State.Revoked;

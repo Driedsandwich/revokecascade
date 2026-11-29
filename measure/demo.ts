@@ -10,24 +10,23 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import chains from "../config/chains.json" with { type: "json" };
 import { permissionAbi, rosterAbi, tokenAbi } from "../agent/contracts.ts";
-import { findAppliedLog } from "../agent/deliveries.ts";
-import { checkChain, grantsOf, json, readConfig, requiredEnv, subjectAddress } from "../agent/reader.ts";
+import { findAppliedLog, findRevocationRequestLog } from "../agent/deliveries.ts";
+import { checkChain, grantsOf, json, readConfig, requiredEnv, rpcClient, subjectAddress } from "../agent/reader.ts";
 
 const timeoutMs = 180_000;
 const amount = 1n;
 const reason = stringToHex("demo: engagement ended", { size: 32 });
 
-async function waitForApplied(
+async function waitForLog(
   client: PublicClient,
-  target: Address,
-  subject: Address,
   fromBlock: bigint,
-  attempt?: bigint,
+  description: string,
+  find: (fromBlock: bigint, head: bigint, deadline: number) => ReturnType<typeof findAppliedLog>,
 ) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const head = await client.getBlockNumber({ cacheTime: 0 });
-    const found = await findAppliedLog(client, target, subject, fromBlock, head, attempt, deadline);
+    const found = await find(fromBlock, head, deadline);
     if (found) {
       const block = await client.getBlock({ blockHash: found.blockHash });
       return { txHash: found.txHash, blockNumber: found.blockNumber, timestamp: block.timestamp };
@@ -35,7 +34,29 @@ async function waitForApplied(
     if (fromBlock <= head) fromBlock = head + 1n;
     await delay(1_000);
   }
-  throw new Error(`Timed out waiting for the destination event at ${target}.`);
+  throw new Error(`Timed out waiting for ${description}.`);
+}
+
+function waitForApplied(client: PublicClient, target: Address, subject: Address, fromBlock: bigint, attempt?: bigint) {
+  return waitForLog(client, fromBlock, `the destination event at ${target}`, (start, head, deadline) =>
+    findAppliedLog(client, target, subject, start, head, attempt, deadline));
+}
+
+async function startLasnaWatch() {
+  const url = process.env.LASNA_RPC_URL?.trim();
+  const address = process.env.CASCADE_REACTIVE_ADDRESS?.trim();
+  if (!url && !address) return null;
+  try {
+    if (!url || !address) throw new Error("Both Lasna settings are required.");
+    const client = rpcClient(url);
+    const reactive = subjectAddress(address);
+    await checkChain(client, chains.reactive.chainId);
+    const fromBlock = await client.getBlockNumber({ cacheTime: 0 });
+    return { client, reactive, fromBlock };
+  } catch {
+    console.error("Could not start Lasna telemetry. Check LASNA_RPC_URL and CASCADE_REACTIVE_ADDRESS.");
+    return null;
+  }
 }
 
 async function confirmRevert(simulation: () => Promise<unknown>, expected: string) {
@@ -116,8 +137,9 @@ async function runLive() {
   const [, spendBefore] = await Promise.all([withdraw(), spend()]);
   if (!spendBefore.result) throw new Error("The token transfer simulation did not succeed before revocation.");
 
-  const [baseStart, uniStart] = await Promise.all([
+  const [baseStart, uniStart, lasna] = await Promise.all([
     base.getBlockNumber({ cacheTime: 0 }), uni.getBlockNumber({ cacheTime: 0 }),
+    startLasnaWatch(),
   ]);
   const txHash = await wallet.writeContract({
     chain: null, address: roster, abi: rosterAbi, functionName: "revoke", args: [subject, reason],
@@ -130,13 +152,25 @@ async function runLive() {
   const block = await base.getBlock({ blockHash: receipt.blockHash });
   const origin = { txHash, blockNumber: block.number, timestamp: block.timestamp, attempt: log.args.attempt };
 
-  const [baseResult, uniResult] = await Promise.allSettled([
-    waitForApplied(base, vault, subject, baseStart, log.args.attempt),
-    waitForApplied(uni, manager, subject, uniStart, log.args.attempt),
+  const { attempt } = origin;
+  const lasnaRequest = lasna
+    ? waitForLog(lasna.client, lasna.fromBlock, "the Lasna revocation request", (start, head, deadline) =>
+      findRevocationRequestLog(lasna.client, lasna.reactive, subject, attempt, txHash, start, head, deadline))
+      .catch(() => {
+        console.error("Could not verify the Lasna revocation request.");
+        return null;
+      })
+    : Promise.resolve(null);
+  const [[baseResult, uniResult], lasnaObserved] = await Promise.all([
+    Promise.allSettled([
+      waitForApplied(base, vault, subject, baseStart, attempt),
+      waitForApplied(uni, manager, subject, uniStart, attempt),
+    ]),
+    lasnaRequest,
   ]);
   if (baseResult.status === "rejected" || uniResult.status === "rejected") {
     console.log(json({
-      subject, grants, origin, evidence: "destination_events",
+      subject, grants, origin, lasna: lasnaObserved, evidence: "destination_events",
       baseSepolia: baseResult.status === "fulfilled" ? baseResult.value : null,
       unichainSepolia: uniResult.status === "fulfilled" ? uniResult.value : null,
       state: await grantsOf(config, subject).catch(() => null),
@@ -153,7 +187,7 @@ async function runLive() {
   await Promise.all([confirmRevert(withdraw, "OperatorOnly"), confirmRevert(spend, "InsufficientAllowance")]);
   const skew = uniApplied.timestamp - baseApplied.timestamp;
   console.log(json({
-    subject, grants, simulationsBefore: "both succeeded", origin, evidence: "destination_events",
+    subject, grants, simulationsBefore: "both succeeded", origin, lasna: lasnaObserved, evidence: "destination_events",
     baseSepolia: { ...baseApplied, secondsAfterOrigin: baseApplied.timestamp - origin.timestamp },
     unichainSepolia: { ...uniApplied, secondsAfterOrigin: uniApplied.timestamp - origin.timestamp },
     destinationTimestampDifferenceSeconds: skew < 0n ? -skew : skew,

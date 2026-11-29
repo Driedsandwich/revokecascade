@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Scopes} from "./Scopes.sol";
 
@@ -11,6 +11,8 @@ contract Roster {
     error SubjectRevoked(address subject);
     error NoGrants(address subject);
     error ReasonRequired();
+    error DestinationsAlreadySet();
+    error DestinationsNotSet();
 
     event Granted(address indexed subject, Scopes.Scope scope);
     event Revoked(address indexed subject, bytes32 indexed reason, uint8 scopes, uint64 attempt);
@@ -22,15 +24,12 @@ contract Roster {
     }
 
     address public immutable owner;
-    address public immutable vault;
-    address public immutable allowanceManager;
+    address public vault;
+    address public allowanceManager;
     mapping(address subject => Entry) public entries;
 
-    constructor(address vault_, address allowanceManager_) {
-        if (vault_ == address(0) || allowanceManager_ == address(0)) revert AddressRequired();
+    constructor() {
         owner = msg.sender;
-        vault = vault_;
-        allowanceManager = allowanceManager_;
     }
 
     modifier onlyOwner() {
@@ -38,7 +37,16 @@ contract Roster {
         _;
     }
 
+    /// @notice Enables grants after both fixed destinations are configured on Lasna.
+    function setDestinations(address vault_, address allowanceManager_) external onlyOwner {
+        if (vault != address(0)) revert DestinationsAlreadySet();
+        if (vault_ == address(0) || allowanceManager_ == address(0)) revert AddressRequired();
+        vault = vault_;
+        allowanceManager = allowanceManager_;
+    }
+
     function scope(uint8 scopeId) public view returns (Scopes.Scope memory) {
+        if (vault == address(0)) revert DestinationsNotSet();
         if (scopeId == Scopes.VAULT_OPERATOR) return Scopes.vault(vault);
         if (scopeId == Scopes.TOKEN_ALLOWANCE) return Scopes.allowance(allowanceManager);
         revert UnknownScope(scopeId);

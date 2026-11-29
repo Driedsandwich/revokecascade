@@ -4,14 +4,14 @@ RevokeCascade is a personal offboarding tool for the Reactive Network **Set It a
 
 ## Why Reactive
 
-The Roster transaction records an intent on Base Sepolia. The Reactive subscription receives that event, tracks the delegate's scopes in the ReactVM, and emits one authenticated callback per destination. A cron job would need to poll and index origin events. An external keeper or bot would need a trusted signing path at each destination, plus continuous operation and funding. In this design the destination contracts accept permission changes through the official callback proxies and the deployer's RVM ID, so the owner can trigger the cascade without operating a watcher or maintaining signer keys on both destinations.
+The Roster transaction records an intent on Base Sepolia. The Omni system contract delivers that event to CascadeReactive on Lasna. CascadeReactive tracks the delegate's scopes and requests one authenticated callback per affected destination. A cron job would need to poll and index origin events. An external keeper or bot would need a trusted signing path at each destination, plus continuous operation and funding. In this design the destination contracts accept permission changes through the official callback proxies and the deployed CascadeReactive contract address, so the owner can trigger the cascade without operating a watcher or maintaining signer keys on both destinations.
 
 ```mermaid
 flowchart LR
     Owner[Owner] -->|grant or revoke| Roster["Roster · Base Sepolia"]
-    Roster -->|Granted and Revoked| VM["CascadeReactive · Lasna ReactVM"]
-    VM -->|Callback| BP[Base Sepolia proxy]
-    VM -->|Callback| UP[Unichain Sepolia proxy]
+    Roster -->|Granted and Revoked| RC["CascadeReactive · Lasna Omni"]
+    RC -->|Callback request| BP[Base Sepolia proxy]
+    RC -->|Callback request| UP[Unichain Sepolia proxy]
     BP --> V[RoleVault]
     UP --> A[ManagedAllowance]
     C[CLI and MCP] -. read .-> Roster
@@ -26,15 +26,15 @@ flowchart LR
 | 1 | Base Sepolia | Withdraw the vault's demo tokens as an operator. |
 | 2 | Unichain Sepolia | Spend a finite allowance from the manager's demo-token balance via `transferFrom`. |
 
-The Roster owner grants a scope with `grant(subject, scopeId)`. The `Granted` event includes the chain ID, contract and role. The Lasna instance subscribes to both exact event signatures from that Roster. The ReactVM instance stores the observed scope mask per subject and emits a grant callback that activates the destination permission. Repeating an origin grant can retry delivery. An already active destination grant leaves its remaining allowance intact.
+The Roster owner grants a scope with `grant(subject, scopeId)`. The `Granted` event includes the chain ID, contract and role. CascadeReactive subscribes to both event signatures from that Roster. It stores the observed scope mask per subject and requests a grant callback to activate the destination permission. Repeating an origin grant can retry delivery. An already active destination grant leaves its remaining allowance intact.
 
-The owner calls `revoke(subject, reason)` once to offboard the subject. The `Revoked` event carries the reason, a snapshot of the recorded scopes and the subject's attempt number. The snapshot covers grants whose origin events reach the ReactVM late. The ReactVM combines the snapshot and its mirror, then emits a `revoke` callback for each affected destination. Grant and revoke callbacks each request a limit of 1,000,000 gas. The destination receives the remaining gas budget after proxy overhead, and billing is based on gas consumed during execution. A destination records its first revocation timestamp and the highest applied attempt, keeps the revocation permanent, and ignores late grants. The allowance manager sets the token allowance to zero in the same transaction.
+The owner calls `revoke(subject, reason)` once to offboard the subject. The `Revoked` event carries the reason, a snapshot of the recorded scopes and the subject's attempt number. The snapshot covers grants whose origin events reach Lasna late. CascadeReactive combines the snapshot with its mirror, then requests a `revoke` callback for each affected destination through `requestCallbackV_1_0`. Grant and revoke callbacks each request a limit of 1,000,000 gas. The destination receives the remaining gas budget after proxy overhead, and billing is based on gas consumed during execution. A destination records its first revocation timestamp and the highest applied attempt, keeps the revocation permanent, and ignores late grants. The allowance manager sets the token allowance to zero in the same transaction.
 
-A new origin attempt can retry delivery after a funding or callback failure. Duplicate ReactVM and destination deliveries for the same or an older attempt are idempotent. Delivery of each destination callback gives the per-destination safety guarantee. The CLI reports the interval between the Roster intent and destination acknowledgment as pending.
+A new origin attempt can retry delivery after a funding or callback failure. Duplicate revocation deliveries on Lasna and at the destinations for the same or an older attempt are idempotent. Delivery of each destination callback gives the per-destination safety guarantee. The CLI reports the interval between the Roster intent and destination acknowledgment as pending.
 
 ## Build and run locally
 
-Use Forge and Node.js 22.18 or later. The bootstrap installs Reactive Library v0.1.1 with its pinned forge-std submodule. Foundry selects Solidity 0.8.28 for the current platform on the first build.
+Use Forge and Node.js 22.18 or later. The bootstrap installs reactive-lib-omni v0.1.0 with its pinned forge-std submodule. Foundry selects Solidity 0.8.29 for the current platform on the first build.
 
 ```sh
 mkdir -p .tmp
@@ -53,21 +53,21 @@ On Linux amd64 with a read-only home directory, download and verify the pinned c
 
 ```sh
 ./tools/bootstrap.sh --linux-solc
-forge test --offline --use .tools/solc-0.8.28 -vv
-REVOKECASCADE_SOLC=.tools/solc-0.8.28 npm run --silent demo -- --dry-run
+forge test --offline --use .tools/solc-0.8.29 -vv
+REVOKECASCADE_SOLC=.tools/solc-0.8.29 npm run --silent demo -- --dry-run
 ```
 
-The local demo exercises the contracts with a mock subscription service and callback proxies. It checks that both operations succeed before revocation and revert after delivery. Foundry assigns the sample block timestamps, which are used to illustrate the report. The mock proxy deducts a configurable fixed gas allowance for overhead and calls `pay()` after successful delivery. The Node tests start a loopback JSON-RPC fixture and exercise the inspector and stdio tools.
+The local demo exercises the contracts with a mock Omni system at `0x8888888888888888888888888888888888888888` and mock callback proxies. It checks that both operations succeed before revocation and revert after delivery. Foundry assigns the sample block timestamps, which are used to illustrate the report. The mock proxy deducts a configurable fixed gas allowance for overhead and calls `pay()` after successful delivery. The Node tests start a loopback JSON-RPC fixture and exercise the inspector and stdio tools.
 
-The local Foundry traces measure the first grant, the first revocation of an active permission, and the ReactVM call that emits both revoke callbacks. The table reports gas for the named calls. Public transaction gas also includes network and proxy overhead.
+The local Foundry traces measure the first grant, the first revocation of an active permission, and the Lasna call that requests both revoke callbacks. The `react()` value includes the mock system's callback storage writes. The destination values cover the named contract calls. Public transaction gas depends on the system contract, the destination proxies and network overhead.
 
 | Foundry trace | Gas |
 | --- | ---: |
-| ReactVM `react()` emitting both revocation callbacks | 41,142 |
-| Base Sepolia vault `grant()` | 28,480 |
-| Unichain Sepolia allowance manager `grant()` including token approval | 56,009 |
-| Base Sepolia vault `revoke()` | 12,653 |
-| Unichain Sepolia allowance manager `revoke()` including token approval reset | 23,084 |
+| Lasna `react()` requesting both revocation callbacks | 294,566 |
+| Base Sepolia vault `grant()` | 24,170 |
+| Unichain Sepolia allowance manager `grant()` including token approval | 51,721 |
+| Base Sepolia vault `revoke()` | 8,343 |
+| Unichain Sepolia allowance manager `revoke()` including token approval reset | 18,796 |
 
 ```sh
 forge test --match-contract RevocationGasTest -vvvv
@@ -75,81 +75,38 @@ forge test --match-contract RevocationGasTest -vvvv
 
 ## Testnet deployment
 
-Set the process environment variables listed in [config/env.sample](config/env.sample) as each step requires. Use the same `DEPLOYER_PRIVATE_KEY` on all three testnets. Its address owns the Roster and is the RVM ID that both destination contracts authorize. Prepare gas funds on Base Sepolia and Unichain Sepolia and lREACT on Lasna. The supplied review lists Base Sepolia (84532), Ethereum Sepolia (11155111), Unichain Sepolia (1301), and Lasna (5318007) as supporting both origin and destination roles. RevokeCascade uses the fixed routes shown above. Lasna subscriptions and debt settlement use the pinned library's service at `0x0000000000000000000000000000000000fffFfF`. The supplied review reports code at that address and at `0x8888…8888`. The chain config records the callback proxies, Lasna RPC, and testnet lREACT faucets. [Chain config](config/chains.json)
+Set `BASE_SEPOLIA_RPC_URL`, `UNICHAIN_SEPOLIA_RPC_URL`, `LASNA_RPC_URL` and `DEPLOYER_PRIVATE_KEY` in the process environment. Use the same key on all three testnets and fund its address with native gas tokens on Base Sepolia and Unichain Sepolia and lREACT on Lasna. The key owns the Roster and configures the routes on Lasna. The callback proxies and faucet addresses are recorded in the chain config. [Environment variables](config/env.sample) · [Chain config](config/chains.json)
 
-The following commands broadcast transactions when you run them. The scripts check the chain IDs and destination proxies during simulation.
+Install Forge, Cast and jq, then run the deployment script from the repo root. It runs on Bash 3.2 and later. Set `REVOKECASCADE_SOLC=.tools/solc-0.8.29` if you used the local compiler override above.
 
-1. Deploy the Base Sepolia vault and then the Unichain Sepolia allowance manager. Each script deploys a demo token and loads the new app with it. Set `VAULT_DEPLOY_WEI` and `ALLOWANCE_DEPLOY_WEI` to include native funds in the respective deployments. Each defaults to zero. Set `VAULT_ADDRESS` and `ALLOWANCE_MANAGER_ADDRESS` to the app addresses returned by the scripts.
+```sh
+./tools/bootstrap.sh
+bash script/deploy-omni.sh
+```
 
-   ```sh
-   forge script script/Deploy.s.sol:DeployBaseVault --rpc-url base_sepolia --broadcast
-   forge script script/Deploy.s.sol:DeployUnichainAllowance --rpc-url unichain_sepolia --broadcast
-   ```
+The script checks the three chain IDs and the code at each service address. It broadcasts with `forge create` and `cast send` in this order.
 
-2. Deploy the Roster on Base Sepolia and set `ROSTER_ADDRESS`.
+1. Deploy the Roster on Base Sepolia to obtain the origin address.
+2. Deploy CascadeReactive on Lasna and register both Roster subscriptions with the Omni system contract at `0x8888888888888888888888888888888888888888`. Lasna transactions use a default gas price of 100 gwei. Override it with `LASNA_GAS_PRICE`.
+3. Deploy the demo tokens, vault and allowance manager. Each destination takes the callback proxy and the deployed Lasna CascadeReactive address as constructor arguments. Each app receives 100 demo tokens. The manager approves 5 demo tokens per delegate.
+4. Set both destination addresses once on Lasna and then on the Roster. The Roster accepts grants after configuration.
+5. Call `depositTo(address)` on the Lasna system and the two destination proxies. The script defaults to 0.1 lREACT and 0.01 native currency on each destination. Override the amounts in wei with `REACTIVE_DEPOSIT_WEI`, `VAULT_DEPOSIT_WEI` and `ALLOWANCE_DEPOSIT_WEI`. The script checks all three debts before reporting completion.
 
-   ```sh
-   forge script script/Deploy.s.sol:DeployRoster --rpc-url base_sepolia --broadcast
-   ```
+Each mined step is recorded in `deployments/lasna-omni.json` with its transaction hash and, for deployments, the contract address. If a command fails after broadcasting, check the deployer's transactions before rerunning. With the same settings the script resumes from the recorded steps. Export the addresses for the reader and demo after deployment.
 
-3. Before deploying on Lasna, confirm that the RPCs point to the expected chains, that the Roster on Base Sepolia points to the same destinations, and that the Lasna service has code. Proceed after all checks succeed.
+```sh
+export ROSTER_ADDRESS="$(jq -r .addresses.roster deployments/lasna-omni.json)"
+export CASCADE_REACTIVE_ADDRESS="$(jq -r .addresses.reactive deployments/lasna-omni.json)"
+```
 
-   ```sh
-   (
-     set -eu
-     test "$(cast chain-id --rpc-url "$BASE_SEPOLIA_RPC_URL")" = 84532
-     test "$(cast chain-id --rpc-url "$LASNA_RPC_URL")" = 5318007
-     test "$(cast call "$ROSTER_ADDRESS" 'vault()(address)' --rpc-url "$BASE_SEPOLIA_RPC_URL")" = \
-       "$(cast to-check-sum-address "$VAULT_ADDRESS")"
-     test "$(cast call "$ROSTER_ADDRESS" 'allowanceManager()(address)' --rpc-url "$BASE_SEPOLIA_RPC_URL")" = \
-       "$(cast to-check-sum-address "$ALLOWANCE_MANAGER_ADDRESS")"
-     test "$(cast call "$ROSTER_ADDRESS" 'owner()(address)' --rpc-url "$BASE_SEPOLIA_RPC_URL")" = \
-       "$(cast wallet address --private-key "$DEPLOYER_PRIVATE_KEY")"
-     service_code=$(cast code 0x0000000000000000000000000000000000fffFfF --rpc-url "$LASNA_RPC_URL")
-     test -n "$service_code" && test "$service_code" != 0x
-   )
-   ```
+Monitor `debt(address)` at the Omni system and the two proxies. Replenish the affected service with `depositTo(address)` in its chain's native currency. On Lasna, a transfer directly to CascadeReactive increases its own balance. The owner can use its balance to settle outstanding debt with `coverDebt()`. The two destination owners can also use `coverDebt()` if those contracts hold native balances.
 
-   Deploy with the same key and set `REACTIVE_DEPLOY_WEI` to include lREACT in the deployment transaction. It defaults to zero. The deployment registers both subscriptions with the library's default service.
+```sh
+cast send 0x8888888888888888888888888888888888888888 'depositTo(address)' "$CASCADE_REACTIVE_ADDRESS" \
+  --rpc-url "$LASNA_RPC_URL" --private-key "$DEPLOYER_PRIVATE_KEY" --legacy --gas-price "${LASNA_GAS_PRICE:-100gwei}" --value 0.1ether
+```
 
-   ```sh
-   forge script script/Deploy.s.sol:DeployCascade --rpc-url lasna --broadcast
-   ```
-
-   If the Lasna script fails during transaction simulation, use direct deployment after the same preflight checks. The script also supports `forge script script/Deploy.s.sol:DeployCascade --rpc-url lasna --broadcast --skip-simulation` to skip the on-chain simulation phase. Check the deployer's transactions before retrying a broadcast.
-
-   ```sh
-   forge create src/CascadeReactive.sol:CascadeReactive \
-     --rpc-url "$LASNA_RPC_URL" --private-key "$DEPLOYER_PRIVATE_KEY" \
-     --broadcast --value "${REACTIVE_DEPLOY_WEI:-0}" \
-     --constructor-args "$ROSTER_ADDRESS" "$VAULT_ADDRESS" "$ALLOWANCE_MANAGER_ADDRESS"
-   ```
-
-   Set `CASCADE_REACTIVE_ADDRESS` to the address in the mined deployment receipt. Verify that the deployed instance reports `false` on Lasna before issuing any grants.
-
-   ```sh
-   test "$(cast call "$CASCADE_REACTIVE_ADDRESS" 'isReactVm()(bool)' --rpc-url "$LASNA_RPC_URL")" = false
-   ```
-
-4. Fund all three apps before issuing grants. `VAULT_TOPUP_WEI`, `ALLOWANCE_TOPUP_WEI` and `REACTIVE_TOPUP_WEI` specify additional funds beyond the constructor deposits. Use zero to settle debt from the existing balance. Each script tops up the contract's native balance, then calls the library's `coverDebt()` to pay its full outstanding debt from that balance. Make sure the balance covers any existing debt.
-
-   ```sh
-   forge script script/Deploy.s.sol:FundRevokeCascade --rpc-url base_sepolia --broadcast
-   forge script script/Deploy.s.sol:FundRevokeCascade --rpc-url unichain_sepolia --broadcast
-   forge script script/Deploy.s.sol:FundRevokeCascade --rpc-url lasna --broadcast
-   ```
-
-   If the Lasna funding script fails during simulation, send any top-up still needed and settle debt directly. Check the transaction receipts and the contract balance first if the script already tried to broadcast.
-
-   ```sh
-   # Run the first command only when adding funds.
-   cast send "$CASCADE_REACTIVE_ADDRESS" --rpc-url "$LASNA_RPC_URL" \
-     --private-key "$DEPLOYER_PRIVATE_KEY" --value "$REACTIVE_TOPUP_WEI"
-   cast send "$CASCADE_REACTIVE_ADDRESS" 'coverDebt()' --rpc-url "$LASNA_RPC_URL" \
-     --private-key "$DEPLOYER_PRIVATE_KEY"
-   ```
-
-   Monitor and replenish balances as needed. If a revocation remains pending because of debt, settle the debt and resubmit `Roster.revoke(subject, reason)` to produce a new attempt. The resubmission uses the Roster owner key and Base Sepolia RPC from the environment.
+If a revocation remains pending after a funding or delivery failure, settle the debt and submit `Roster.revoke(subject, reason)` again to produce a new attempt.
 
 ## Demo and latency measurement
 
@@ -163,7 +120,9 @@ npm run --silent demo -- --broadcast > demo-result.json
 
 The runner records both grant callbacks, submits one Roster revocation, and looks for each destination's `RevocationApplied` event filtered by subject and attempt. It reports the origin and destination transaction hashes, block numbers, Unix-second block timestamps, both origin-to-destination timestamp differences, and the absolute difference between the destination timestamps. Timestamps come from the receipt and event blocks. Independent chain clocks and one-second timestamp resolution affect the differences. The runner fails if both destinations and the two expected reverts cannot be verified.
 
-Use the Lasna explorer from the chain config to look for the ReactVM transaction containing both `Callback` events. Standard `eth_getLogs` and WebSocket access to ReactVM logs remain unverified. The measurement command uses destination events for delivery evidence. If the ReactVM transaction is unavailable, show the origin `Revoked` receipt and the two destination `RevocationApplied` receipts for the same subject and attempt. Retain the origin and destination transaction hashes, the ReactVM hash when available, deployment addresses, public repo URL and video link for the submission. Public testnet deployment, subscriptions, callback delivery, debt settlement and latency remain unverified. The deployment addresses, transaction hashes and video require a live run.
+Set `LASNA_RPC_URL` and `CASCADE_REACTIVE_ADDRESS` to include Lasna telemetry. The runner calls `eth_getLogs` on the deployed CascadeReactive address and matches `RevocationRequested` by subject, attempt and Base Sepolia transaction hash. The `lasna` field contains the request transaction hash, block number and timestamp when observed. It is `null` when telemetry is unavailable. Each destination's `RevocationApplied` receipt confirms execution on that chain.
+
+Retain the deployment addresses, the origin and destination transaction hashes, the Lasna hash when observed, the public repo URL and the video link for the submission. Public testnet deployment, funding, subscription delivery, callback execution and latency remain unverified.
 
 ## CLI and MCP for agents
 
@@ -193,7 +152,7 @@ Configure your MCP client to run `node /absolute/path/to/RevokeCascade/agent/mcp
 
 - RevokeCascade manages the two integrated apps and the tokens held by the allowance manager. It can revoke a third-party approval only if the approval was made through a manager that owns the tokens. Clearing an EOA-owned token approval requires authorization from that EOA. External DeFi roles, delegations and approvals outside this integration are outside the inspector's coverage.
 - Revocation is asynchronous. A delegate may transact before its destination callback lands, and an origin revocation cannot reverse transfers already made. The safety property applies to positive-value operations at each destination after that destination has applied the callback.
-- Reading `mirror(subject)` on Lasna's Reactive Network instance always returns `(0, 0)`. The ReactVM instance accumulates the scope mask and last attempt.
-- Each callback trusts the configured proxy and the Reactive deployer's RVM ID. Keep control of the deployer and any ReactVM deployments using the same ID. The Roster is single-owner, the two routes are fixed, and a revoked address needs replacement by a new delegate address.
+- `mirror(subject)` on the deployed CascadeReactive contract on Lasna returns the scope mask and last attempt processed there.
+- Each callback requires the configured proxy and the immutable CascadeReactive sender address. The Roster is single-owner, the two routes are fixed, and a revoked address needs replacement by a new delegate address.
 - Debt or delivery failure can leave a permission active. The owner can retry with a new Roster attempt after recovery. The reader reports the available destination state and marks unreadable scopes as unknown.
 - The deployer, vault and allowance manager use testnet funds and demo tokens. Public network timing, proxy gas overhead and billing behavior require live verification.

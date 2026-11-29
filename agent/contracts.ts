@@ -26,3 +26,6 @@ export const grantApplied = parseAbiItem("event GrantApplied(address indexed sub
 export const revocationApplied = parseAbiItem(
   "event RevocationApplied(address indexed subject, uint64 indexed attempt, uint64 revokedAt)",
 );
+export const revocationRequested = parseAbiItem(
+  "event RevocationRequested(address indexed subject, uint64 indexed attempt, bytes32 indexed originTxHash, uint8 scopes)",
+);

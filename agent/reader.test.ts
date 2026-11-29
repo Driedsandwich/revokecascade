@@ -9,17 +9,20 @@ import {
   type Address, type Hex, decodeFunctionData, encodeAbiParameters, encodeEventTopics,
   encodeFunctionResult, keccak256, stringToHex, zeroHash,
 } from "viem";
-import { permissionAbi, revocationApplied, rosterAbi } from "./contracts.ts";
+import { permissionAbi, revocationApplied, revocationRequested, rosterAbi } from "./contracts.ts";
+import { findRevocationRequestLog } from "./deliveries.ts";
 import { exposure, grantsOf, rpcClient, subjectAddress } from "./reader.ts";
 
 const roster = "0x1111111111111111111111111111111111111111";
 const vault = "0x2222222222222222222222222222222222222222";
 const manager = "0x3333333333333333333333333333333333333333";
+const reactive = "0x7777777777777777777777777777777777777777";
 const mixed = "0x4444444444444444444444444444444444444444";
 const pending = "0x5555555555555555555555555555555555555555";
 const unknown = "0x6666666666666666666666666666666666666666";
 const reason = stringToHex("done", { size: 32 });
 const txHash = keccak256(stringToHex("Base revocation"));
+const lasnaTxHash = keccak256(stringToHex("Lasna callback request"));
 const blockHash = keccak256(stringToHex("Base block"));
 
 function fixtureCall(chain: number, to: Address, data: Hex): Hex {
@@ -63,13 +66,13 @@ function fixtureCall(chain: number, to: Address, data: Hex): Hex {
   throw new Error("Unexpected fixture call");
 }
 
-async function withRpcFixture(run: (config: { baseUrl: string; uniUrl: string }) => Promise<void>) {
+async function withRpcFixture(run: (config: { baseUrl: string; uniUrl: string; lasnaUrl: string }) => Promise<void>) {
   const unexpected: string[] = [];
   const server = createServer(async (request, response) => {
     let input = "";
     for await (const chunk of request) input += chunk;
     const { id, method, params } = JSON.parse(input);
-    const chain = request.url === "/base" ? 84532 : 1301;
+    const chain = request.url === "/base" ? 84532 : request.url === "/lasna" ? 5318007 : 1301;
     try {
       let result: unknown;
       if (method === "eth_chainId") result = `0x${chain.toString(16)}`;
@@ -78,6 +81,16 @@ async function withRpcFixture(run: (config: { baseUrl: string; uniUrl: string })
         const [{ to, data }, block] = params;
         assert.equal(block, "0x81");
         result = fixtureCall(chain, to, data);
+      } else if (method === "eth_getLogs" && chain === 5318007) {
+        const topics = encodeEventTopics({
+          abi: [revocationRequested], args: { subject: mixed, attempt: 1n, originTxHash: txHash },
+        });
+        assert.deepEqual(params, [{ address: reactive, fromBlock: "0x80", toBlock: "0x81", topics }]);
+        result = [{
+          address: reactive, topics, data: encodeAbiParameters([{ type: "uint8" }], [3]),
+          blockHash, transactionHash: lasnaTxHash, blockNumber: "0x81",
+          logIndex: "0x0", transactionIndex: "0x0", removed: false,
+        }];
       } else if (method === "eth_getLogs") {
         const topics = encodeEventTopics({
           abi: [revocationApplied], args: { subject: mixed, attempt: 1n },
@@ -109,7 +122,7 @@ async function withRpcFixture(run: (config: { baseUrl: string; uniUrl: string })
     const address = server.address();
     assert(address && typeof address !== "string");
     const origin = `http://127.0.0.1:${address.port}`;
-    await run({ baseUrl: `${origin}/base`, uniUrl: `${origin}/uni` });
+    await run({ baseUrl: `${origin}/base`, uniUrl: `${origin}/uni`, lasnaUrl: `${origin}/lasna` });
     assert.deepEqual(unexpected, []);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -176,5 +189,12 @@ test("CLI reports destination event evidence for the current Roster attempt", as
       scopeId: 2, chainId: 1301, target: manager, event: "RevocationApplied", attempt: "1",
       fromBlock: "128", throughBlock: "129", status: "not_found",
     }]);
+  });
+});
+
+test("Lasna telemetry filters by reactive contract, subject, attempt, and origin transaction", async () => {
+  await withRpcFixture(async ({ lasnaUrl }) => {
+    const observed = await findRevocationRequestLog(rpcClient(lasnaUrl), reactive, mixed, 1n, txHash, 128n, 129n);
+    assert.deepEqual(observed, { blockHash, blockNumber: 129n, txHash: lasnaTxHash });
   });
 });

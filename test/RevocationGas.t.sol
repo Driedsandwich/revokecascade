@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {console2} from "forge-std/console2.sol";
-import {Vm} from "forge-std/Vm.sol";
-import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
-import {CascadeFixture, TestTransport} from "./CascadeFixture.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
+import {CascadeFixture} from "./CascadeFixture.sol";
 
 contract RevocationGasTest is CascadeFixture {
     IReactive.LogRecord private origin;
@@ -18,34 +18,36 @@ contract RevocationGasTest is CascadeFixture {
 
     function testGasReactRevocationTwoDestinations() public {
         IReactive.LogRecord memory log = origin;
+        vm.chainId(LASNA);
+        vm.prank(SYSTEM_ADDRESS);
         uint256 beforeCall = gasleft();
-        reactVm.react(log);
+        reactive.react(log);
         uint256 used = beforeCall - gasleft();
         assertLt(used, 900_000);
         console2.log("react two-destination revocation, caller measurement", used);
     }
 
     function testGasBaseVaultRevocation() public {
-        Vm.Log[] memory logs = _react(origin);
-        _measureDestination(_callback(logs[0]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(origin);
+        _measureDestination(callbacks[0]);
     }
 
     function testGasUnichainAllowanceRevocation() public {
-        Vm.Log[] memory logs = _react(origin);
-        _measureDestination(_callback(logs[1]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(origin);
+        _measureDestination(callbacks[1]);
     }
 
     function testGasBaseVaultGrant() public {
-        Vm.Log[] memory logs = _react(_grantLog(OTHER, 1));
-        _measureDestination(_callback(logs[0]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_grantLog(OTHER, 1));
+        _measureDestination(callbacks[0]);
     }
 
     function testGasUnichainAllowanceGrant() public {
-        Vm.Log[] memory logs = _react(_grantLog(OTHER, 2));
-        _measureDestination(_callback(logs[0]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_grantLog(OTHER, 2));
+        _measureDestination(callbacks[0]);
     }
 
-    function _measureDestination(TestTransport.Callback memory callback) private {
+    function _measureDestination(ISystemContract.CallbackConfiguration_V_1_0 memory callback) private {
         uint256 beforeDelivery = gasleft();
         _deliver(callback);
         uint256 used = beforeDelivery - gasleft();

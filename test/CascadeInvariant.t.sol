@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Vm} from "forge-std/Vm.sol";
-import {CascadeFixture, MockCallbackProxy, TestTransport} from "./CascadeFixture.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
+import {CascadeFixture, MockCallbackProxy, MockSystem, TestTransport} from "./CascadeFixture.sol";
 import {CascadeReactive} from "../src/CascadeReactive.sol";
 import {ManagedPermission} from "../src/ManagedPermission.sol";
 import {Roster} from "../src/Roster.sol";
@@ -11,21 +13,21 @@ contract CascadeHandler {
     Vm private constant VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     Roster private immutable roster;
-    CascadeReactive private immutable reactVm;
+    CascadeReactive private immutable reactive;
     address private immutable baseProxy;
     address private immutable uniProxy;
-    address private immutable rvmId;
+    MockSystem private immutable system;
 
-    mapping(address => mapping(uint8 => TestTransport.Callback)) private queuedGrants;
-    mapping(address => mapping(uint8 => TestTransport.Callback)) private queuedRevokes;
+    mapping(address => mapping(uint8 => ISystemContract.CallbackConfiguration_V_1_0)) private queuedGrants;
+    mapping(address => mapping(uint8 => ISystemContract.CallbackConfiguration_V_1_0)) private queuedRevokes;
     mapping(address => uint8) public revokesDelivered;
 
-    constructor(Roster roster_, CascadeReactive reactVm_, address baseProxy_, address uniProxy_, address rvmId_) {
+    constructor(Roster roster_, CascadeReactive reactive_, address baseProxy_, address uniProxy_, MockSystem system_) {
         roster = roster_;
-        reactVm = reactVm_;
+        reactive = reactive_;
         baseProxy = baseProxy_;
         uniProxy = uniProxy_;
-        rvmId = rvmId_;
+        system = system_;
     }
 
     function subject(uint256 seed) public pure returns (address) {
@@ -37,29 +39,25 @@ contract CascadeHandler {
         (, uint64 attempt,) = roster.entries(who);
         if (attempt != 0) return;
         uint8 scope = onBase ? 1 : 2;
+        VM.chainId(84532);
         VM.recordLogs();
         VM.prank(roster.owner());
         roster.grant(who, scope);
-        Vm.Log memory log = VM.getRecordedLogs()[0];
-        VM.recordLogs();
-        reactVm.react(TestTransport.sourceRecord(log));
-        queuedGrants[who][scope] = TestTransport.decodeCallback(VM.getRecordedLogs()[0], address(reactVm));
+        queuedGrants[who][scope] = _dispatch(VM.getRecordedLogs()[0])[0];
     }
 
     function revoke(uint256 seed) external {
         address who = subject(seed);
         (uint8 scopes,,) = roster.entries(who);
         if (scopes == 0) return;
+        VM.chainId(84532);
         VM.recordLogs();
         VM.prank(roster.owner());
         roster.revoke(who, "invariant");
-        Vm.Log memory log = VM.getRecordedLogs()[0];
-        VM.recordLogs();
-        reactVm.react(TestTransport.sourceRecord(log));
-        Vm.Log[] memory callbacks = VM.getRecordedLogs();
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _dispatch(VM.getRecordedLogs()[0]);
         require(callbacks.length == (scopes == 3 ? 2 : 1), "missing callback");
         for (uint256 i; i < callbacks.length; ++i) {
-            TestTransport.Callback memory callback = TestTransport.decodeCallback(callbacks[i], address(reactVm));
+            ISystemContract.CallbackConfiguration_V_1_0 memory callback = callbacks[i];
             uint8 scope = callback.chainId == 84532 ? 1 : 2;
             queuedRevokes[who][scope] = callback;
         }
@@ -75,10 +73,21 @@ contract CascadeHandler {
         if (_deliver(queuedRevokes[who][scope], onBase)) revokesDelivered[who] |= scope;
     }
 
-    function _deliver(TestTransport.Callback memory callback, bool onBase) private returns (bool) {
-        if (callback.target == address(0)) return false;
+    function _dispatch(Vm.Log memory log) private returns (ISystemContract.CallbackConfiguration_V_1_0[] memory) {
+        uint256 start = system.requestCount(address(reactive));
+        // Capture the origin chain before entering Lasna.
+        IReactive.LogRecord memory source = TestTransport.sourceRecord(log);
+        VM.chainId(5318007);
+        system.dispatch(reactive, source);
+        return system.requestsSince(address(reactive), start);
+    }
+
+    function _deliver(ISystemContract.CallbackConfiguration_V_1_0 memory callback, bool onBase) private returns (bool) {
+        if (callback.recipient == address(0)) return false;
         address proxy = onBase ? baseProxy : uniProxy;
-        MockCallbackProxy(payable(proxy)).deliver(callback.target, callback.gasLimit, callback.payload, rvmId);
+        VM.chainId(callback.chainId);
+        MockCallbackProxy(payable(proxy))
+            .deliver(callback.recipient, callback.gasLimit, callback.payload, address(reactive));
         return true;
     }
 }
@@ -88,7 +97,7 @@ contract CascadeInvariantTest is CascadeFixture {
 
     function setUp() public override {
         super.setUp();
-        handler = new CascadeHandler(roster, reactVm, BASE_PROXY, UNI_PROXY, RVM_ID);
+        handler = new CascadeHandler(roster, reactive, BASE_PROXY, UNI_PROXY, system);
         targetContract(address(handler));
         bytes4[] memory actions = new bytes4[](4);
         actions[0] = handler.grant.selector;

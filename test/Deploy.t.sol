@@ -1,111 +1,92 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
-import {Test} from "forge-std/Test.sol";
-import {
-    DeployBaseVault,
-    DeployUnichainAllowance,
-    DeployRoster,
-    DeployCascade,
-    FundRevokeCascade,
-    TestnetScript
-} from "../script/Deploy.s.sol";
 import {CascadeReactive} from "../src/CascadeReactive.sol";
-import {DemoToken} from "../src/DemoAsset.sol";
-import {ManagedAllowance} from "../src/ManagedAllowance.sol";
-import {RoleVault} from "../src/RoleVault.sol";
 import {Roster} from "../src/Roster.sol";
-import {MockCallbackProxy, MockService} from "./CascadeFixture.sol";
+import {CascadeFixture, MockCallbackProxy} from "./CascadeFixture.sol";
 
-contract DeploymentTest is Test {
-    uint256 private constant BASE = 84532;
-    uint256 private constant UNI = 1301;
-    uint256 private constant LASNA = 5318007;
-    address private constant SERVICE = 0x0000000000000000000000000000000000fffFfF;
-    address private constant BASE_PROXY = 0x476F44b11F5C942c58f4c8E3d0300E5710743585;
-    address private constant UNI_PROXY = 0x775c9B990ADe401060B78D0e98684eEf8d2466C1;
-
-    function testDeploymentAndFundingScriptsUseExpectedTestnetConfig() public {
-        uint256 localKey = uint256(keccak256("RevokeCascade deployment test account"));
-        address deployer = vm.addr(localKey);
-        vm.setEnv("DEPLOYER_PRIVATE_KEY", vm.toString(localKey));
-        vm.setEnv("VAULT_DEPLOY_WEI", "4");
-        vm.setEnv("ALLOWANCE_DEPLOY_WEI", "5");
-        vm.setEnv("REACTIVE_DEPLOY_WEI", "6");
-        vm.deal(deployer, 1 ether);
-        bytes memory proxyCode = address(new MockCallbackProxy()).code;
-        vm.etch(BASE_PROXY, proxyCode);
-        vm.etch(UNI_PROXY, proxyCode);
-        vm.etch(SERVICE, address(new MockService()).code);
-
-        vm.chainId(BASE);
-        (RoleVault vault, DemoToken vaultAsset) = new DeployBaseVault().run();
-        assertEq(vaultAsset.balanceOf(address(vault)), 100 ether);
-        assertEq(address(vault).balance, 4 wei);
-        vm.setEnv("VAULT_ADDRESS", vm.toString(address(vault)));
-
-        vm.chainId(UNI);
-        (ManagedAllowance manager, DemoToken managerAsset) = new DeployUnichainAllowance().run();
-        assertEq(managerAsset.balanceOf(address(manager)), 100 ether);
-        assertEq(address(manager).balance, 5 wei);
-        vm.setEnv("ALLOWANCE_MANAGER_ADDRESS", vm.toString(address(manager)));
-
-        vm.chainId(BASE);
-        Roster roster = new DeployRoster().run();
-        assertEq(roster.owner(), deployer);
+contract DeploymentTest is CascadeFixture {
+    function testDeploymentAndFundingUseExpectedTestnetConfig() public {
+        string memory config = vm.readFile("config/chains.json");
+        assertEq(vm.parseJsonUint(config, ".destinations.baseSepolia.chainId"), BASE);
+        assertEq(vm.parseJsonUint(config, ".destinations.unichainSepolia.chainId"), UNI);
+        assertEq(vm.parseJsonUint(config, ".reactive.chainId"), LASNA);
+        assertEq(vm.parseJsonAddress(config, ".reactive.systemContract"), SYSTEM_ADDRESS);
+        assertEq(vm.parseJsonAddress(config, ".destinations.baseSepolia.callbackProxy"), BASE_PROXY);
+        assertEq(vm.parseJsonAddress(config, ".destinations.unichainSepolia.callbackProxy"), UNI_PROXY);
+        assertEq(roster.owner(), address(this));
+        assertEq(reactive.owner(), address(this));
+        assertEq(reactive.roster(), address(roster));
         assertEq(roster.scope(1).target, address(vault));
         assertEq(roster.scope(2).target, address(manager));
-        vm.setEnv("ROSTER_ADDRESS", vm.toString(address(roster)));
-
-        vm.chainId(LASNA);
-        CascadeReactive reactive = new DeployCascade().run();
-        vm.setEnv("CASCADE_REACTIVE_ADDRESS", vm.toString(address(reactive)));
-        assertEq(address(reactive).balance, 6 wei);
-        assertFalse(reactive.isReactVm());
-        assertEq(reactive.roster(), address(roster));
         assertEq(reactive.vault(), address(vault));
         assertEq(reactive.allowanceManager(), address(manager));
-        MockService service = MockService(payable(SERVICE));
-        assertEq(service.subscriptionCount(address(reactive)), 2);
+        assertEq(vault._CALLBACK_SENDER(), address(reactive));
+        assertEq(manager._CALLBACK_SENDER(), address(reactive));
+        assertEq(address(vault._SERVICE_PROVIDER()), BASE_PROXY);
+        assertEq(address(manager._SERVICE_PROVIDER()), UNI_PROXY);
+        assertEq(baseToken.balanceOf(address(vault)), 100 ether);
+        assertEq(uniToken.balanceOf(address(manager)), 100 ether);
 
-        FundRevokeCascade fund = new FundRevokeCascade();
-        MockCallbackProxy(payable(BASE_PROXY)).setDebt(address(vault), 1 wei);
-        MockCallbackProxy(payable(UNI_PROXY)).setDebt(address(manager), 2 wei);
-        service.setDebt(address(reactive), 3 wei);
-        vm.setEnv("VAULT_TOPUP_WEI", "5");
-        vm.setEnv("ALLOWANCE_TOPUP_WEI", "6");
-        vm.setEnv("REACTIVE_TOPUP_WEI", "7");
+        MockCallbackProxy baseProxy = MockCallbackProxy(payable(BASE_PROXY));
+        MockCallbackProxy uniProxy = MockCallbackProxy(payable(UNI_PROXY));
+        baseProxy.setDebt(address(vault), 1 wei);
+        uniProxy.setDebt(address(manager), 2 wei);
+        system.setDebt(address(reactive), 3 wei);
         vm.chainId(BASE);
-        fund.run();
+        baseProxy.depositTo{value: 5 wei}(address(vault));
         vm.chainId(UNI);
-        fund.run();
+        uniProxy.depositTo{value: 6 wei}(address(manager));
         vm.chainId(LASNA);
-        fund.run();
-        assertEq(MockCallbackProxy(payable(BASE_PROXY)).debt(address(vault)), 0);
-        assertEq(MockCallbackProxy(payable(UNI_PROXY)).debt(address(manager)), 0);
-        assertEq(service.debt(address(reactive)), 0);
-        assertEq(address(vault).balance, 8 wei);
-        assertEq(address(manager).balance, 9 wei);
-        assertEq(address(reactive).balance, 10 wei);
+        (bool transferred,) = address(reactive).call{value: 5 wei}("");
+        assertTrue(transferred);
+        assertEq(system.debt(address(reactive)), 3 wei);
+        assertEq(system.reserves(address(reactive)), 0);
+        system.depositTo{value: 7 wei}(address(reactive));
 
-        vm.prank(BASE_PROXY);
-        vault.grant(deployer, address(0xDE1));
-        vm.prank(UNI_PROXY);
-        manager.grant(deployer, address(0xDE1));
-        assertEq(manager.allowanceOf(address(0xDE1)), 5 ether);
+        assertEq(baseProxy.debt(address(vault)), 0);
+        assertEq(uniProxy.debt(address(manager)), 0);
+        assertEq(system.debt(address(reactive)), 0);
+        assertEq(baseProxy.reserves(address(vault)), 4 wei);
+        assertEq(uniProxy.reserves(address(manager)), 4 wei);
+        assertEq(system.reserves(address(reactive)), 4 wei);
+        assertEq(address(vault).balance, 0);
+        assertEq(address(manager).balance, 0);
+        assertEq(address(reactive).balance, 5 wei);
+        _applyGrant(SUBJECT, 2);
+        assertEq(manager.allowanceOf(SUBJECT), 5 ether);
     }
 
-    function testDeploymentScriptsRejectWrongChain() public {
-        DeployBaseVault script = new DeployBaseVault();
-        vm.chainId(UNI);
-        vm.expectRevert(abi.encodeWithSelector(TestnetScript.WrongChain.selector, BASE, UNI));
-        script.run();
+    function testOnlyOwnersCanConfigureDestinationsAndGrantsWaitForConfiguration() public {
+        vm.chainId(BASE);
+        Roster unconfiguredRoster = new Roster();
+        vm.expectRevert(Roster.DestinationsNotSet.selector);
+        unconfiguredRoster.grant(SUBJECT, 1);
+        vm.expectRevert(Roster.OwnerOnly.selector);
+        vm.prank(OTHER);
+        unconfiguredRoster.setDestinations(address(vault), address(manager));
+        vm.expectRevert(Roster.AddressRequired.selector);
+        unconfiguredRoster.setDestinations(address(0), address(manager));
+        unconfiguredRoster.setDestinations(address(vault), address(manager));
+        vm.expectRevert(Roster.DestinationsAlreadySet.selector);
+        unconfiguredRoster.setDestinations(OTHER, address(manager));
+
+        vm.chainId(LASNA);
+        CascadeReactive unconfiguredReactive = new CascadeReactive(address(unconfiguredRoster));
+        vm.expectRevert(CascadeReactive.OwnerOnly.selector);
+        vm.prank(OTHER);
+        unconfiguredReactive.setDestinations(address(vault), address(manager));
+        vm.expectRevert(CascadeReactive.AddressRequired.selector);
+        unconfiguredReactive.setDestinations(address(vault), address(0));
+        unconfiguredReactive.setDestinations(address(vault), address(manager));
+        vm.expectRevert(CascadeReactive.DestinationsAlreadySet.selector);
+        unconfiguredReactive.setDestinations(address(vault), OTHER);
     }
 
-    function testDeployCascadeRejectsMissingService() public {
-        DeployCascade script = new DeployCascade();
+    function testDeployCascadeRequiresOmniSystem() public {
         vm.chainId(LASNA);
-        vm.expectRevert(abi.encodeWithSelector(TestnetScript.MissingContract.selector, SERVICE));
-        script.run();
+        vm.etch(SYSTEM_ADDRESS, "");
+        vm.expectRevert();
+        new CascadeReactive(address(roster));
     }
 }

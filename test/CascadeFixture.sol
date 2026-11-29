@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {IPayer} from "reactive-lib/interfaces/IPayer.sol";
-import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {IPayer} from "@reactive/src/interfaces/IPayer.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {CascadeReactive} from "../src/CascadeReactive.sol";
 import {DemoToken} from "../src/DemoAsset.sol";
 import {ManagedAllowance} from "../src/ManagedAllowance.sol";
@@ -15,17 +17,25 @@ abstract contract MockBilling {
     error OutstandingDebt(address payer);
 
     mapping(address payer => uint256 amount) public debt;
+    mapping(address payer => uint256 amount) public reserves;
 
     receive() external payable {
-        uint256 due = debt[msg.sender];
-        if (due != 0) {
-            require(msg.value <= due, "payment exceeds debt");
-            debt[msg.sender] = due - msg.value;
-        }
+        _settle(msg.sender, msg.value);
+    }
+
+    function depositTo(address payer) external payable {
+        reserves[payer] += _settle(payer, msg.value);
     }
 
     function setDebt(address payer, uint256 amount) external {
         debt[payer] = amount;
+    }
+
+    function _settle(address payer, uint256 amount) private returns (uint256 remainder) {
+        uint256 due = debt[payer];
+        uint256 paid = amount < due ? amount : due;
+        if (paid != 0) debt[payer] = due - paid;
+        return amount - paid;
     }
 
     function _requirePaid(address payer) internal view {
@@ -33,7 +43,7 @@ abstract contract MockBilling {
     }
 }
 
-contract MockService is MockBilling {
+contract MockSystem is MockBilling {
     struct Filter {
         uint256 chainId;
         address emitter;
@@ -44,6 +54,7 @@ contract MockService is MockBilling {
     }
 
     mapping(address subscriber => Filter[]) public filters;
+    mapping(address sender => ISystemContract.CallbackConfiguration_V_1_0[]) private requests;
 
     function subscriptionCount(address subscriber) external view returns (uint256) {
         return filters[subscriber].length;
@@ -55,9 +66,51 @@ contract MockService is MockBilling {
         filters[msg.sender].push(Filter(chainId, origin, topic0, topic1, topic2, topic3));
     }
 
-    function dispatch(address subscriber, IReactive reactiveVm, IReactive.LogRecord calldata log) external {
-        _requirePaid(subscriber);
-        reactiveVm.react(log);
+    function unsubscribe(
+        uint256 chainId,
+        address origin,
+        uint256 topic0,
+        uint256 topic1,
+        uint256 topic2,
+        uint256 topic3
+    ) external {
+        Filter[] storage active = filters[msg.sender];
+        for (uint256 i; i < active.length; ++i) {
+            Filter storage filter = active[i];
+            if (
+                filter.chainId == chainId && filter.emitter == origin && filter.topic0 == topic0
+                    && filter.topic1 == topic1 && filter.topic2 == topic2 && filter.topic3 == topic3
+            ) {
+                active[i] = active[active.length - 1];
+                active.pop();
+                return;
+            }
+        }
+    }
+
+    function requestCallbackV_1_0(ISystemContract.CallbackConfiguration_V_1_0 calldata config) external {
+        requests[msg.sender].push(config);
+    }
+
+    function requestCount(address sender) external view returns (uint256) {
+        return requests[sender].length;
+    }
+
+    function requestsSince(address sender, uint256 start)
+        external
+        view
+        returns (ISystemContract.CallbackConfiguration_V_1_0[] memory result)
+    {
+        ISystemContract.CallbackConfiguration_V_1_0[] storage recorded = requests[sender];
+        result = new ISystemContract.CallbackConfiguration_V_1_0[](recorded.length - start);
+        for (uint256 i; i < result.length; ++i) {
+            result[i] = recorded[start + i];
+        }
+    }
+
+    function dispatch(IReactive reactive, IReactive.LogRecord calldata log) external {
+        _requirePaid(address(reactive));
+        reactive.react(log);
     }
 }
 
@@ -70,13 +123,13 @@ contract MockCallbackProxy is MockBilling {
         overhead = amount;
     }
 
-    function deliver(address target, uint64 gasLimit, bytes memory payload, address rvmId) external {
+    function deliver(address target, uint64 gasLimit, bytes memory payload, address reactiveSender) external {
         _requirePaid(target);
         uint64 reserved = overhead;
         if (reserved >= gasLimit) revert InsufficientCallbackGas(gasLimit, reserved);
         require(payload.length >= 36, "callback requires identity argument");
         assembly ("memory-safe") {
-            mstore(add(payload, 36), rvmId)
+            mstore(add(payload, 36), reactiveSender)
         }
         uint256 beforeCall = gasleft();
         (bool ok, bytes memory result) = target.call{gas: gasLimit - reserved}(payload);
@@ -90,30 +143,16 @@ contract MockCallbackProxy is MockBilling {
 }
 
 library TestTransport {
-    bytes32 internal constant CALLBACK_TOPIC = keccak256("Callback(uint256,address,uint64,bytes)");
-
-    struct Callback {
-        uint256 chainId;
-        address target;
-        uint64 gasLimit;
-        bytes payload;
-    }
-
-    function sourceRecord(Vm.Log memory entry) internal pure returns (IReactive.LogRecord memory log) {
-        log.chain_id = 84532;
-        log._contract = entry.emitter;
-        log.topic_0 = uint256(entry.topics[0]);
-        log.topic_1 = uint256(entry.topics[1]);
-        if (entry.topics.length > 2) log.topic_2 = uint256(entry.topics[2]);
+    function sourceRecord(Vm.Log memory entry) internal view returns (IReactive.LogRecord memory log) {
+        log.chainId = block.chainid;
+        log.contractAddress = entry.emitter;
+        log.opCode = entry.topics.length;
+        log.topic0 = uint256(entry.topics[0]);
+        log.topic1 = uint256(entry.topics[1]);
+        if (entry.topics.length > 2) log.topic2 = uint256(entry.topics[2]);
+        if (entry.topics.length > 3) log.topic3 = uint256(entry.topics[3]);
         log.data = entry.data;
-    }
-
-    function decodeCallback(Vm.Log memory entry, address reactiveVm) internal pure returns (Callback memory callback) {
-        require(entry.emitter == reactiveVm && entry.topics[0] == CALLBACK_TOPIC, "expected VM Callback");
-        callback.chainId = uint256(entry.topics[1]);
-        callback.target = address(uint160(uint256(entry.topics[2])));
-        callback.gasLimit = uint64(uint256(entry.topics[3]));
-        callback.payload = abi.decode(entry.data, (bytes));
+        log.blockNumber = block.number;
     }
 }
 
@@ -121,10 +160,9 @@ abstract contract CascadeFixture is Test {
     uint256 internal constant BASE = 84532;
     uint256 internal constant UNI = 1301;
     uint256 internal constant LASNA = 5318007;
-    address internal constant SERVICE = 0x0000000000000000000000000000000000fffFfF;
+    address internal constant SYSTEM_ADDRESS = 0x8888888888888888888888888888888888888888;
     address internal constant BASE_PROXY = 0x476F44b11F5C942c58f4c8E3d0300E5710743585;
     address internal constant UNI_PROXY = 0x775c9B990ADe401060B78D0e98684eEf8d2466C1;
-    address internal constant RVM_ID = address(0xA11CE);
     address internal constant SUBJECT = address(0xB0B);
     address internal constant OTHER = address(0xBABE);
     bytes32 internal constant REASON = "engagement ended";
@@ -134,34 +172,38 @@ abstract contract CascadeFixture is Test {
     RoleVault internal vault;
     ManagedAllowance internal manager;
     Roster internal roster;
-    CascadeReactive internal reactVm;
-    CascadeReactive internal lasna;
-    MockService internal serviceContract;
+    CascadeReactive internal reactive;
+    MockSystem internal system;
 
     function setUp() public virtual {
         vm.chainId(BASE);
-        baseToken = new DemoToken(100 ether);
-        vault = new RoleVault(BASE_PROXY, RVM_ID, baseToken);
-        assertTrue(baseToken.transfer(address(vault), 100 ether));
-        vm.chainId(UNI);
-        uniToken = new DemoToken(100 ether);
-        manager = new ManagedAllowance(UNI_PROXY, RVM_ID, uniToken, 5 ether);
-        assertTrue(uniToken.transfer(address(manager), 100 ether));
+        roster = new Roster();
 
-        vm.chainId(BASE);
-        roster = new Roster(address(vault), address(manager));
         vm.chainId(LASNA);
-        reactVm = new CascadeReactive(address(roster), address(vault), address(manager));
-        vm.etch(SERVICE, address(new MockService()).code);
-        serviceContract = MockService(payable(SERVICE));
-        lasna = new CascadeReactive(address(roster), address(vault), address(manager));
+        vm.etch(SYSTEM_ADDRESS, address(new MockSystem()).code);
+        system = MockSystem(payable(SYSTEM_ADDRESS));
+        reactive = new CascadeReactive(address(roster));
+
         bytes memory proxyCode = address(new MockCallbackProxy()).code;
         vm.etch(BASE_PROXY, proxyCode);
         vm.etch(UNI_PROXY, proxyCode);
         MockCallbackProxy(payable(BASE_PROXY)).setOverhead(50_000);
         MockCallbackProxy(payable(UNI_PROXY)).setOverhead(50_000);
-        vm.deal(address(this), 10 ether);
+
         vm.chainId(BASE);
+        baseToken = new DemoToken(100 ether);
+        vault = new RoleVault(IPayable(payable(BASE_PROXY)), address(reactive), baseToken);
+        assertTrue(baseToken.transfer(address(vault), 100 ether));
+        vm.chainId(UNI);
+        uniToken = new DemoToken(100 ether);
+        manager = new ManagedAllowance(IPayable(payable(UNI_PROXY)), address(reactive), uniToken, 5 ether);
+        assertTrue(uniToken.transfer(address(manager), 100 ether));
+
+        vm.chainId(LASNA);
+        reactive.setDestinations(address(vault), address(manager));
+        vm.chainId(BASE);
+        roster.setDestinations(address(vault), address(manager));
+        vm.deal(address(this), 10 ether);
     }
 
     function _grantLog(address subject, uint8 scopeId) internal returns (IReactive.LogRecord memory) {
@@ -178,27 +220,27 @@ abstract contract CascadeFixture is Test {
         return TestTransport.sourceRecord(vm.getRecordedLogs()[0]);
     }
 
-    function _react(IReactive.LogRecord memory source) internal returns (Vm.Log[] memory) {
+    function _react(IReactive.LogRecord memory source)
+        internal
+        returns (ISystemContract.CallbackConfiguration_V_1_0[] memory)
+    {
         vm.chainId(LASNA);
-        vm.recordLogs();
-        serviceContract.dispatch(address(lasna), reactVm, source);
-        return vm.getRecordedLogs();
+        uint256 start = system.requestCount(address(reactive));
+        system.dispatch(reactive, source);
+        return system.requestsSince(address(reactive), start);
     }
 
-    function _deliver(TestTransport.Callback memory callback) internal {
-        assertEq(callback.gasLimit, reactVm.CALLBACK_GAS());
+    function _deliver(ISystemContract.CallbackConfiguration_V_1_0 memory callback) internal {
+        assertEq(callback.gasLimit, reactive.CALLBACK_GAS());
         vm.chainId(callback.chainId);
         address proxy = callback.chainId == BASE ? BASE_PROXY : UNI_PROXY;
-        MockCallbackProxy(payable(proxy)).deliver(callback.target, callback.gasLimit, callback.payload, RVM_ID);
+        MockCallbackProxy(payable(proxy))
+            .deliver(callback.recipient, callback.gasLimit, callback.payload, address(reactive));
     }
 
     function _applyGrant(address subject, uint8 scopeId) internal {
-        Vm.Log[] memory logs = _react(_grantLog(subject, scopeId));
-        assertEq(logs.length, 1);
-        _deliver(_callback(logs[0]));
-    }
-
-    function _callback(Vm.Log memory entry) internal view returns (TestTransport.Callback memory) {
-        return TestTransport.decodeCallback(entry, address(reactVm));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_grantLog(subject, scopeId));
+        assertEq(callbacks.length, 1);
+        _deliver(callbacks[0]);
     }
 }

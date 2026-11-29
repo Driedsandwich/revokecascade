@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 import {IERC20} from "./DemoAsset.sol";
 import {ManagedPermission} from "./ManagedPermission.sol";
 
@@ -12,9 +13,9 @@ contract ManagedAllowance is ManagedPermission {
     IERC20 public immutable asset;
     uint256 public immutable grantAmount;
 
-    constructor(address proxy, address reactiveDeployer, IERC20 asset_, uint256 amount)
+    constructor(IPayable proxy_, address reactive_, IERC20 asset_, uint256 amount)
         payable
-        ManagedPermission(proxy, reactiveDeployer)
+        ManagedPermission(proxy_, reactive_)
     {
         if (address(asset_) == address(0)) revert AddressRequired();
         if (amount == 0) revert EmptyAllowance();

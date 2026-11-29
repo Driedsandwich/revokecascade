@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
-import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
-import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
-import {CascadeFixture, MockBilling, MockCallbackProxy, TestTransport} from "./CascadeFixture.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
+import {CascadeFixture, MockBilling, MockCallbackProxy} from "./CascadeFixture.sol";
+import {CascadeReactive} from "../src/CascadeReactive.sol";
 import {DemoToken, IERC20} from "../src/DemoAsset.sol";
 import {ManagedPermission} from "../src/ManagedPermission.sol";
 import {ManagedAllowance} from "../src/ManagedAllowance.sol";
@@ -14,38 +17,46 @@ import {Roster} from "../src/Roster.sol";
 contract RevokeCascadeTest is CascadeFixture {
     uint256 private constant IGNORE = 0xa65f96fc951c35ead38878e0f0b7a3c744a6f5ccc1476b313353ce31712313ad;
 
-    function testOnlyLasnaRegistersBothExactSubscriptions() public view {
-        assertFalse(lasna.isReactVm());
-        assertTrue(reactVm.isReactVm());
-        assertEq(serviceContract.subscriptionCount(address(lasna)), 2);
-        assertEq(serviceContract.subscriptionCount(address(reactVm)), 0);
+    function testOmniRegistersBothExactSubscriptions() public view {
+        assertEq(system.subscriptionCount(address(reactive)), 2);
         for (uint256 i; i < 2; ++i) {
             (uint256 chain, address origin, uint256 topic0, uint256 t1, uint256 t2, uint256 t3) =
-                serviceContract.filters(address(lasna), i);
+                system.filters(address(reactive), i);
             assertEq(chain, BASE);
             assertEq(origin, address(roster));
-            assertEq(topic0, i == 0 ? reactVm.GRANTED_TOPIC() : reactVm.REVOKED_TOPIC());
+            assertEq(topic0, i == 0 ? reactive.GRANTED_TOPIC() : reactive.REVOKED_TOPIC());
             assertEq(t1, IGNORE);
             assertEq(t2, IGNORE);
             assertEq(t3, IGNORE);
         }
     }
 
-    function testRosterGrantRecordsExactScopeAndMirrorUsesVmStorage() public {
+    function testMockUnsubscribeRequiresAllSixFilterFields() public {
+        vm.chainId(LASNA);
+        uint256 topic = reactive.GRANTED_TOPIC();
+        vm.prank(address(reactive));
+        system.unsubscribe(BASE, address(roster), topic, IGNORE, IGNORE, 0);
+        assertEq(system.subscriptionCount(address(reactive)), 2);
+        vm.prank(address(reactive));
+        system.unsubscribe(BASE, address(roster), topic, IGNORE, IGNORE, IGNORE);
+        assertEq(system.subscriptionCount(address(reactive)), 1);
+        (,, uint256 remainingTopic,,,) = system.filters(address(reactive), 0);
+        assertEq(remainingTopic, reactive.REVOKED_TOPIC());
+    }
+
+    function testRosterGrantRecordsExactScopeAndUpdatesLasnaMirror() public {
         IReactive.LogRecord memory log = _grantLog(SUBJECT, 2);
-        assertEq(log.topic_0, reactVm.GRANTED_TOPIC());
+        assertEq(log.topic0, reactive.GRANTED_TOPIC());
         assertEq(log.data, abi.encode(roster.scope(2)));
-        Vm.Log[] memory logs = _react(log);
-        assertEq(logs.length, 1);
-        TestTransport.Callback memory callback = _callback(logs[0]);
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(log);
+        assertEq(callbacks.length, 1);
+        ISystemContract.CallbackConfiguration_V_1_0 memory callback = callbacks[0];
         assertEq(callback.chainId, UNI);
-        assertEq(callback.target, address(manager));
+        assertEq(callback.recipient, address(manager));
         assertEq(callback.payload, abi.encodeCall(ManagedPermission.grant, (address(0), SUBJECT)));
-        (uint8 mask, uint64 attempt) = reactVm.mirror(SUBJECT);
+        (uint8 mask, uint64 attempt) = reactive.mirror(SUBJECT);
         assertEq(mask, 2);
         assertEq(attempt, 0);
-        (mask,) = lasna.mirror(SUBJECT);
-        assertEq(mask, 0);
         (mask,,) = roster.entries(SUBJECT);
         assertEq(mask, 2);
     }
@@ -67,19 +78,23 @@ contract RevokeCascadeTest is CascadeFixture {
 
         vm.warp(100);
         IReactive.LogRecord memory origin = _revokeLog(SUBJECT);
-        assertEq(origin.topic_0, reactVm.REVOKED_TOPIC());
-        assertEq(origin.topic_2, uint256(REASON));
+        assertEq(origin.topic0, reactive.REVOKED_TOPIC());
+        assertEq(origin.topic2, uint256(REASON));
         assertEq(origin.data, abi.encode(uint8(3), uint64(1)));
         console2.log("Base Sepolia Roster Revoked at model timestamp", block.timestamp);
 
-        Vm.Log[] memory logs = _react(origin);
-        assertEq(logs.length, 2);
-        TestTransport.Callback memory base = _callback(logs[0]);
-        TestTransport.Callback memory uni = _callback(logs[1]);
+        bytes32 originTxHash = keccak256("Base Sepolia revocation transaction");
+        origin.txHash = uint256(originTxHash);
+        vm.expectEmit(address(reactive));
+        emit CascadeReactive.RevocationRequested(SUBJECT, 1, originTxHash, 3);
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(origin);
+        assertEq(callbacks.length, 2);
+        ISystemContract.CallbackConfiguration_V_1_0 memory base = callbacks[0];
+        ISystemContract.CallbackConfiguration_V_1_0 memory uni = callbacks[1];
         assertEq(base.chainId, BASE);
-        assertEq(base.target, address(vault));
+        assertEq(base.recipient, address(vault));
         assertEq(uni.chainId, UNI);
-        assertEq(uni.target, address(manager));
+        assertEq(uni.recipient, address(manager));
         assertEq(base.payload, abi.encodeCall(ManagedPermission.revoke, (address(0), SUBJECT, uint64(1))));
         assertEq(base.payload, uni.payload);
 
@@ -107,25 +122,25 @@ contract RevokeCascadeTest is CascadeFixture {
     function testRevokeOnlyFansOutToSubjectScopesAndLeavesAnotherSubjectActive() public {
         _applyGrant(SUBJECT, 1);
         _applyGrant(OTHER, 2);
-        Vm.Log[] memory logs = _react(_revokeLog(SUBJECT));
-        assertEq(logs.length, 1);
-        assertEq(_callback(logs[0]).target, address(vault));
-        _deliver(_callback(logs[0]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_revokeLog(SUBJECT));
+        assertEq(callbacks.length, 1);
+        assertEq(callbacks[0].recipient, address(vault));
+        _deliver(callbacks[0]);
         vm.prank(OTHER);
         uniToken.transferFrom(address(manager), OTHER, 1 ether);
         assertEq(manager.allowanceOf(OTHER), 4 ether);
     }
 
     function testRevocationBeforeGrantRecordsTombstoneOnBothDestinations() public {
-        Vm.Log[] memory alreadyQueued = _react(_grantLog(SUBJECT, 1));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory alreadyQueued = _react(_grantLog(SUBJECT, 1));
         IReactive.LogRecord memory delayed = _grantLog(SUBJECT, 2);
-        Vm.Log[] memory logs = _react(_revokeLog(SUBJECT));
-        assertEq(logs.length, 2);
-        _deliver(_callback(logs[0]));
-        _deliver(_callback(logs[1]));
-        _deliver(_callback(alreadyQueued[0]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_revokeLog(SUBJECT));
+        assertEq(callbacks.length, 2);
+        _deliver(callbacks[0]);
+        _deliver(callbacks[1]);
+        _deliver(alreadyQueued[0]);
         assertEq(_react(delayed).length, 0);
-        (uint8 mask, uint64 attempt) = reactVm.mirror(SUBJECT);
+        (uint8 mask, uint64 attempt) = reactive.mirror(SUBJECT);
         assertEq(mask, 3);
         assertEq(attempt, 1);
         _assertDenied(SUBJECT);
@@ -135,22 +150,22 @@ contract RevokeCascadeTest is CascadeFixture {
         _applyGrant(SUBJECT, 1);
         _applyGrant(SUBJECT, 2);
         IReactive.LogRecord memory first = _revokeLog(SUBJECT);
-        Vm.Log[] memory firstCallbacks = _react(first);
+        ISystemContract.CallbackConfiguration_V_1_0[] memory firstCallbacks = _react(first);
         vm.warp(20);
-        _deliver(_callback(firstCallbacks[0]));
-        _deliver(_callback(firstCallbacks[1]));
+        _deliver(firstCallbacks[0]);
+        _deliver(firstCallbacks[1]);
         assertEq(_react(first).length, 0);
 
         IReactive.LogRecord memory second = _revokeLog(SUBJECT);
-        Vm.Log[] memory next = _react(second);
+        ISystemContract.CallbackConfiguration_V_1_0[] memory next = _react(second);
         assertEq(next.length, 2);
         vm.warp(40);
-        _deliver(_callback(next[0]));
-        _deliver(_callback(next[1]));
+        _deliver(next[0]);
+        _deliver(next[1]);
 
         vm.recordLogs();
-        _deliver(_callback(firstCallbacks[0]));
-        _deliver(_callback(next[1]));
+        _deliver(firstCallbacks[0]);
+        _deliver(next[1]);
         assertEq(vm.getRecordedLogs().length, 0);
         (, uint64 baseTime, uint64 baseAttempt) = vault.permissions(SUBJECT);
         (, uint64 uniTime, uint64 uniAttempt) = manager.permissions(SUBJECT);
@@ -195,31 +210,31 @@ contract RevokeCascadeTest is CascadeFixture {
         roster.grant(SUBJECT, 2);
     }
 
-    function testReactOnlyRunsInReactVm() public {
+    function testReactOnlyRunsWhenCalledBySystem() public {
         IReactive.LogRecord memory log = _grantLog(SUBJECT, 1);
-        vm.expectRevert(bytes("VM only"));
-        lasna.react(log);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), SYSTEM_ADDRESS));
+        reactive.react(log);
     }
 
     function testReactIgnoresForeignLogsAndMalformedGrant() public {
         IReactive.LogRecord memory log = _grantLog(SUBJECT, 1);
-        log.chain_id = UNI;
+        log.chainId = UNI;
         assertEq(_react(log).length, 0);
-        log.chain_id = BASE;
-        log._contract = OTHER;
+        log.chainId = BASE;
+        log.contractAddress = OTHER;
         assertEq(_react(log).length, 0);
-        log._contract = address(roster);
-        log.topic_0 = 42;
+        log.contractAddress = address(roster);
+        log.topic0 = 42;
         assertEq(_react(log).length, 0);
-        log.topic_0 = reactVm.GRANTED_TOPIC();
+        log.topic0 = reactive.GRANTED_TOPIC();
         log.data = abi.encode(UNI, address(vault), keccak256("VAULT_OPERATOR"));
         assertEq(_react(log).length, 0);
         log.data = abi.encode(roster.scope(1));
-        log.topic_1 += uint256(1) << 160;
+        log.topic1 += uint256(1) << 160;
         assertEq(_react(log).length, 0);
-        log.topic_1 = 0;
+        log.topic1 = 0;
         assertEq(_react(log).length, 0);
-        (uint8 mask,) = reactVm.mirror(SUBJECT);
+        (uint8 mask,) = reactive.mirror(SUBJECT);
         assertEq(mask, 0);
     }
 
@@ -237,65 +252,83 @@ contract RevokeCascadeTest is CascadeFixture {
         log.data = abi.encode(1, uint256(type(uint64).max) + 1);
         assertEq(_react(log).length, 0);
         log.data = abi.encode(1, 1);
-        log.topic_2 = 0;
+        log.topic2 = 0;
         assertEq(_react(log).length, 0);
-        (, uint64 attempt) = reactVm.mirror(SUBJECT);
+        (, uint64 attempt) = reactive.mirror(SUBJECT);
         assertEq(attempt, 0);
     }
 
-    function testDestinationsRequireProxyAndRvmIdForGrantAndRevoke() public {
+    function testDestinationsRequireProxyAndReactiveAddressForGrantAndRevoke() public {
+        vm.chainId(LASNA);
+        address otherReactive = address(new CascadeReactive(address(roster)));
         ManagedPermission[2] memory apps = [ManagedPermission(vault), ManagedPermission(manager)];
         address[2] memory proxies = [BASE_PROXY, UNI_PROXY];
+        uint64 gasLimit = reactive.CALLBACK_GAS();
         for (uint256 i; i < apps.length; ++i) {
-            vm.expectRevert(bytes("Authorized sender only"));
-            apps[i].grant(RVM_ID, SUBJECT);
-            vm.expectRevert(bytes("Authorized sender only"));
-            apps[i].revoke(RVM_ID, SUBJECT, 1);
-            vm.expectRevert(bytes("Authorized RVM ID only"));
+            vm.chainId(i == 0 ? BASE : UNI);
+            vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), proxies[i]));
+            apps[i].grant(address(reactive), SUBJECT);
+            vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), proxies[i]));
+            apps[i].revoke(address(reactive), SUBJECT, 1);
+            bytes memory wrongSender = abi.encodeWithSelector(
+                AbstractCallback.CallbackNotAuthorized.selector, otherReactive, address(reactive)
+            );
+            vm.expectRevert(wrongSender);
             vm.prank(proxies[i]);
-            apps[i].grant(OTHER, SUBJECT);
-            vm.expectRevert(bytes("Authorized RVM ID only"));
+            apps[i].grant(otherReactive, SUBJECT);
+            vm.expectRevert(wrongSender);
             vm.prank(proxies[i]);
-            apps[i].revoke(OTHER, SUBJECT, 1);
+            apps[i].revoke(otherReactive, SUBJECT, 1);
+            vm.expectRevert(wrongSender);
+            MockCallbackProxy(payable(proxies[i]))
+                .deliver(
+                    address(apps[i]),
+                    gasLimit,
+                    abi.encodeCall(ManagedPermission.grant, (address(0), SUBJECT)),
+                    otherReactive
+                );
         }
     }
 
     function testPayerRejectsUnauthorizedGasReimbursement() public {
-        vm.expectRevert(bytes("Authorized sender only"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), BASE_PROXY));
         vault.pay(1);
-        vm.expectRevert(bytes("Authorized sender only"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), UNI_PROXY));
         manager.pay(1);
-        vm.expectRevert(bytes("Authorized sender only"));
-        lasna.pay(1);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), SYSTEM_ADDRESS));
+        reactive.pay(1);
     }
 
-    function testReactiveDebtStopsDispatchUntilInheritedCoverDebt() public {
+    function testReactiveDebtStopsDispatchUntilOwnerCoversDebt() public {
         _applyGrant(SUBJECT, 1);
         IReactive.LogRecord memory source = _revokeLog(SUBJECT);
-        serviceContract.setDebt(address(lasna), 3 wei);
-        vm.deal(address(lasna), 2 wei);
-        vm.expectRevert(bytes("Insufficient funds"));
-        lasna.coverDebt();
-        vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(lasna)));
-        serviceContract.dispatch(address(lasna), reactVm, source);
-        vm.deal(address(lasna), 5 wei);
-        lasna.coverDebt();
-        assertEq(serviceContract.debt(address(lasna)), 0);
-        assertEq(address(lasna).balance, 2 wei);
+        system.setDebt(address(reactive), 3 wei);
+        vm.deal(address(reactive), 2 wei);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 3, 2));
+        reactive.coverDebt();
+        vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(reactive)));
+        system.dispatch(reactive, source);
+        vm.deal(address(reactive), 5 wei);
+        vm.expectRevert(CascadeReactive.OwnerOnly.selector);
+        vm.prank(OTHER);
+        reactive.coverDebt();
+        reactive.coverDebt();
+        assertEq(system.debt(address(reactive)), 0);
+        assertEq(address(reactive).balance, 2 wei);
         assertEq(_react(source).length, 1);
     }
 
     function testCallbackDebtBlocksOnlyIndebtedDestinationAndOriginRetryRecovers() public {
         _applyGrant(SUBJECT, 1);
         _applyGrant(SUBJECT, 2);
-        Vm.Log[] memory logs = _react(_revokeLog(SUBJECT));
-        _deliver(_callback(logs[0]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_revokeLog(SUBJECT));
+        _deliver(callbacks[0]);
 
         MockCallbackProxy proxy = MockCallbackProxy(payable(UNI_PROXY));
         proxy.setDebt(address(manager), 2 wei);
-        TestTransport.Callback memory blocked = _callback(logs[1]);
+        ISystemContract.CallbackConfiguration_V_1_0 memory blocked = callbacks[1];
         vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(manager)));
-        proxy.deliver(blocked.target, blocked.gasLimit, blocked.payload, RVM_ID);
+        proxy.deliver(blocked.recipient, blocked.gasLimit, blocked.payload, address(reactive));
         assertEq(manager.allowanceOf(SUBJECT), 5 ether);
         vm.chainId(BASE);
         vm.prank(SUBJECT);
@@ -303,18 +336,21 @@ contract RevokeCascadeTest is CascadeFixture {
         vault.withdraw(OTHER, 1 ether);
 
         vm.deal(address(manager), 3 wei);
+        vm.expectRevert(ManagedPermission.OwnerOnly.selector);
+        vm.prank(OTHER);
+        manager.coverDebt();
         manager.coverDebt();
         assertEq(proxy.debt(address(manager)), 0);
         assertEq(address(manager).balance, 1 wei);
-        logs = _react(_revokeLog(SUBJECT));
-        _deliver(_callback(logs[0]));
-        _deliver(_callback(logs[1]));
+        callbacks = _react(_revokeLog(SUBJECT));
+        _deliver(callbacks[0]);
+        _deliver(callbacks[1]);
         _assertDenied(SUBJECT);
     }
 
     function testCallbackGasAfterProxyOverheadControlsDeliveryAndPayment() public {
-        Vm.Log[] memory logs = _react(_grantLog(SUBJECT, 2));
-        TestTransport.Callback memory callback = _callback(logs[0]);
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_grantLog(SUBJECT, 2));
+        ISystemContract.CallbackConfiguration_V_1_0 memory callback = callbacks[0];
         MockCallbackProxy proxy = MockCallbackProxy(payable(UNI_PROXY));
         vm.txGasPrice(1 wei);
         vm.deal(address(manager), 1 ether);
@@ -322,7 +358,7 @@ contract RevokeCascadeTest is CascadeFixture {
 
         proxy.setOverhead(callback.gasLimit - 2_000);
         vm.expectRevert(bytes(""));
-        proxy.deliver(callback.target, callback.gasLimit, callback.payload, RVM_ID);
+        proxy.deliver(callback.recipient, callback.gasLimit, callback.payload, address(reactive));
         assertEq(manager.allowanceOf(SUBJECT), 0);
         assertEq(address(proxy).balance, proxyBalance);
         assertEq(address(manager).balance, 1 ether);
@@ -338,11 +374,12 @@ contract RevokeCascadeTest is CascadeFixture {
 
     function testTokenApprovalFailureRollsBackCallbackAndCanBeRetried() public {
         _applyGrant(SUBJECT, 2);
-        Vm.Log[] memory logs = _react(_revokeLog(SUBJECT));
-        TestTransport.Callback memory callback = _callback(logs[0]);
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_revokeLog(SUBJECT));
+        ISystemContract.CallbackConfiguration_V_1_0 memory callback = callbacks[0];
         vm.mockCall(address(uniToken), abi.encodeCall(IERC20.approve, (SUBJECT, 0)), abi.encode(false));
         vm.expectRevert(ManagedAllowance.ApprovalFailed.selector);
-        MockCallbackProxy(payable(UNI_PROXY)).deliver(callback.target, callback.gasLimit, callback.payload, RVM_ID);
+        MockCallbackProxy(payable(UNI_PROXY))
+            .deliver(callback.recipient, callback.gasLimit, callback.payload, address(reactive));
         (ManagedPermission.State state,, uint64 attempt) = manager.permissions(SUBJECT);
         assertEq(uint256(state), uint256(ManagedPermission.State.Granted));
         assertEq(attempt, 0);
@@ -357,11 +394,13 @@ contract RevokeCascadeTest is CascadeFixture {
         mask = uint8(bound(mask, 1, 3));
         if ((mask & 1) != 0) _applyGrant(subject, 1);
         if ((mask & 2) != 0) _applyGrant(subject, 2);
-        Vm.Log[] memory logs = _react(_revokeLog(subject));
-        assertEq(logs.length, mask == 3 ? 2 : 1);
-        assertEq(_callback(logs[0]).chainId, (mask & 1) != 0 ? BASE : UNI);
-        if (mask == 3) assertEq(_callback(logs[1]).chainId, UNI);
-        for (uint256 i; i < logs.length; ++i) _deliver(_callback(logs[i]));
+        ISystemContract.CallbackConfiguration_V_1_0[] memory callbacks = _react(_revokeLog(subject));
+        assertEq(callbacks.length, mask == 3 ? 2 : 1);
+        assertEq(callbacks[0].chainId, (mask & 1) != 0 ? BASE : UNI);
+        if (mask == 3) assertEq(callbacks[1].chainId, UNI);
+        for (uint256 i; i < callbacks.length; ++i) {
+            _deliver(callbacks[i]);
+        }
         _assertDenied(subject);
     }
 
