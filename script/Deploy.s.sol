@@ -46,10 +46,11 @@ contract DeployBaseVault is TestnetScript {
         address proxy = vm.parseJsonAddress(config, ".destinations.baseSepolia.callbackProxy");
         _requireContract(proxy);
         uint256 key = vm.envUint("DEPLOYER_PRIVATE_KEY");
+        uint256 endowment = vm.envOr("VAULT_DEPLOY_WEI", uint256(0));
 
         vm.startBroadcast(key);
         asset = new DemoToken(100 ether);
-        vault = new RoleVault(proxy, vm.addr(key), asset);
+        vault = new RoleVault{value: endowment}(proxy, vm.addr(key), asset);
         require(asset.transfer(address(vault), 100 ether));
         vm.stopBroadcast();
     }
@@ -62,10 +63,11 @@ contract DeployUnichainAllowance is TestnetScript {
         address proxy = vm.parseJsonAddress(config, ".destinations.unichainSepolia.callbackProxy");
         _requireContract(proxy);
         uint256 key = vm.envUint("DEPLOYER_PRIVATE_KEY");
+        uint256 endowment = vm.envOr("ALLOWANCE_DEPLOY_WEI", uint256(0));
 
         vm.startBroadcast(key);
         asset = new DemoToken(100 ether);
-        manager = new ManagedAllowance(proxy, vm.addr(key), asset, 5 ether);
+        manager = new ManagedAllowance{value: endowment}(proxy, vm.addr(key), asset, 5 ether);
         require(asset.transfer(address(manager), 100 ether));
         vm.stopBroadcast();
     }
@@ -85,20 +87,28 @@ contract DeployRoster is TestnetScript {
 }
 
 contract DeployCascade is TestnetScript {
+    // This must match SERVICE_ADDR in reactive-lib v0.1.1.
+    address private constant LASNA_SERVICE = 0x0000000000000000000000000000000000fffFfF;
+
+    /// @dev If on-chain simulation fails, run:
+    /// forge script script/Deploy.s.sol:DeployCascade --rpc-url lasna --broadcast --skip-simulation
     function run() external returns (CascadeReactive reactive) {
         _requireChain(_config(), ".reactive", 5318007);
+        _requireContract(LASNA_SERVICE);
         address roster = vm.envAddress("ROSTER_ADDRESS");
         address vault = vm.envAddress("VAULT_ADDRESS");
         address manager = vm.envAddress("ALLOWANCE_MANAGER_ADDRESS");
+        uint256 endowment = vm.envOr("REACTIVE_DEPLOY_WEI", uint256(0));
 
         vm.startBroadcast(vm.envUint("DEPLOYER_PRIVATE_KEY"));
-        reactive = new CascadeReactive(roster, vault, manager);
+        reactive = new CascadeReactive{value: endowment}(roster, vault, manager);
         vm.stopBroadcast();
         if (reactive.isReactVm()) revert MissingReactiveService();
     }
 }
 
 contract FundRevokeCascade is TestnetScript {
+    /// @dev If Lasna transaction simulation fails, top up with cast send and call coverDebt() separately.
     function run() external {
         string memory config = _config();
         address payable target;

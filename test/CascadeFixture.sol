@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
+import {IPayer} from "reactive-lib/interfaces/IPayer.sol";
 import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
 import {CascadeReactive} from "../src/CascadeReactive.sol";
 import {DemoToken} from "../src/DemoAsset.sol";
@@ -17,8 +18,10 @@ abstract contract MockBilling {
 
     receive() external payable {
         uint256 due = debt[msg.sender];
-        require(msg.value <= due, "payment exceeds debt");
-        debt[msg.sender] = due - msg.value;
+        if (due != 0) {
+            require(msg.value <= due, "payment exceeds debt");
+            debt[msg.sender] = due - msg.value;
+        }
     }
 
     function setDebt(address payer, uint256 amount) external {
@@ -59,18 +62,30 @@ contract MockService is MockBilling {
 }
 
 contract MockCallbackProxy is MockBilling {
+    error InsufficientCallbackGas(uint64 gasLimit, uint64 overhead);
+
+    uint64 public overhead;
+
+    function setOverhead(uint64 amount) external {
+        overhead = amount;
+    }
+
     function deliver(address target, uint64 gasLimit, bytes memory payload, address rvmId) external {
         _requirePaid(target);
+        uint64 reserved = overhead;
+        if (reserved >= gasLimit) revert InsufficientCallbackGas(gasLimit, reserved);
         require(payload.length >= 36, "callback requires identity argument");
         assembly ("memory-safe") {
             mstore(add(payload, 36), rvmId)
         }
-        (bool ok, bytes memory result) = target.call{gas: gasLimit}(payload);
+        uint256 beforeCall = gasleft();
+        (bool ok, bytes memory result) = target.call{gas: gasLimit - reserved}(payload);
         if (!ok) {
             assembly ("memory-safe") {
                 revert(add(result, 32), mload(result))
             }
         }
+        IPayer(payable(target)).pay((beforeCall - gasleft()) * tx.gasprice);
     }
 }
 
@@ -143,6 +158,8 @@ abstract contract CascadeFixture is Test {
         bytes memory proxyCode = address(new MockCallbackProxy()).code;
         vm.etch(BASE_PROXY, proxyCode);
         vm.etch(UNI_PROXY, proxyCode);
+        MockCallbackProxy(payable(BASE_PROXY)).setOverhead(50_000);
+        MockCallbackProxy(payable(UNI_PROXY)).setOverhead(50_000);
         vm.deal(address(this), 10 ether);
         vm.chainId(BASE);
     }
@@ -169,7 +186,7 @@ abstract contract CascadeFixture is Test {
     }
 
     function _deliver(TestTransport.Callback memory callback) internal {
-        assertEq(callback.gasLimit, 150_000);
+        assertEq(callback.gasLimit, reactVm.CALLBACK_GAS());
         vm.chainId(callback.chainId);
         address proxy = callback.chainId == BASE ? BASE_PROXY : UNI_PROXY;
         MockCallbackProxy(payable(proxy)).deliver(callback.target, callback.gasLimit, callback.payload, RVM_ID);

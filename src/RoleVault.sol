@@ -11,7 +11,10 @@ contract RoleVault is ManagedPermission {
 
     IERC20 public immutable asset;
 
-    constructor(address proxy, address reactiveDeployer, IERC20 asset_) ManagedPermission(proxy, reactiveDeployer) {
+    constructor(address proxy, address reactiveDeployer, IERC20 asset_)
+        payable
+        ManagedPermission(proxy, reactiveDeployer)
+    {
         if (address(asset_) == address(0)) revert AddressRequired();
         asset = asset_;
     }

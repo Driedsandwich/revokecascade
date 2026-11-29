@@ -11,7 +11,7 @@ contract CascadeReactive is AbstractReactive {
 
     uint256 public constant GRANTED_TOPIC = uint256(keccak256("Granted(address,(uint256,address,bytes32))"));
     uint256 public constant REVOKED_TOPIC = uint256(keccak256("Revoked(address,bytes32,uint8,uint64)"));
-    uint64 public constant CALLBACK_GAS = 150_000;
+    uint64 public constant CALLBACK_GAS = 1_000_000;
 
     struct Mirror {
         uint8 scopes;
@@ -26,7 +26,7 @@ contract CascadeReactive is AbstractReactive {
 
     mapping(address subject => Mirror) public mirror;
 
-    constructor(address roster_, address vault_, address allowanceManager_) {
+    constructor(address roster_, address vault_, address allowanceManager_) payable {
         if (roster_ == address(0) || vault_ == address(0) || allowanceManager_ == address(0)) revert AddressRequired();
         roster = roster_;
         vault = vault_;

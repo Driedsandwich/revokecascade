@@ -9,7 +9,8 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import chains from "../config/chains.json" with { type: "json" };
-import { grantApplied, permissionAbi, revocationApplied, rosterAbi, tokenAbi } from "../agent/contracts.ts";
+import { permissionAbi, rosterAbi, tokenAbi } from "../agent/contracts.ts";
+import { findAppliedLog } from "../agent/deliveries.ts";
 import { checkChain, grantsOf, json, readConfig, requiredEnv, subjectAddress } from "../agent/reader.ts";
 
 const timeoutMs = 180_000;
@@ -26,20 +27,12 @@ async function waitForApplied(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const head = await client.getBlockNumber({ cacheTime: 0 });
-    while (fromBlock <= head && Date.now() < deadline) {
-      const toBlock = fromBlock + 499n < head ? fromBlock + 499n : head;
-      const logs = attempt === undefined
-        ? await client.getLogs({ address: target, event: grantApplied, args: { subject }, fromBlock, toBlock })
-        : await client.getLogs({
-          address: target, event: revocationApplied, args: { subject, attempt }, fromBlock, toBlock,
-        });
-      const found = logs[0];
-      if (found?.blockHash && found.transactionHash) {
-        const block = await client.getBlock({ blockHash: found.blockHash });
-        return { txHash: found.transactionHash, blockNumber: block.number, timestamp: block.timestamp };
-      }
-      fromBlock = toBlock + 1n;
+    const found = await findAppliedLog(client, target, subject, fromBlock, head, attempt, deadline);
+    if (found) {
+      const block = await client.getBlock({ blockHash: found.blockHash });
+      return { txHash: found.txHash, blockNumber: found.blockNumber, timestamp: block.timestamp };
     }
+    if (fromBlock <= head) fromBlock = head + 1n;
     await delay(1_000);
   }
   throw new Error(`Timed out waiting for the destination event at ${target}.`);
@@ -143,7 +136,7 @@ async function runLive() {
   ]);
   if (baseResult.status === "rejected" || uniResult.status === "rejected") {
     console.log(json({
-      subject, grants, origin,
+      subject, grants, origin, evidence: "destination_events",
       baseSepolia: baseResult.status === "fulfilled" ? baseResult.value : null,
       unichainSepolia: uniResult.status === "fulfilled" ? uniResult.value : null,
       state: await grantsOf(config, subject).catch(() => null),
@@ -160,7 +153,7 @@ async function runLive() {
   await Promise.all([confirmRevert(withdraw, "OperatorOnly"), confirmRevert(spend, "InsufficientAllowance")]);
   const skew = uniApplied.timestamp - baseApplied.timestamp;
   console.log(json({
-    subject, grants, simulationsBefore: "both succeeded", origin,
+    subject, grants, simulationsBefore: "both succeeded", origin, evidence: "destination_events",
     baseSepolia: { ...baseApplied, secondsAfterOrigin: baseApplied.timestamp - origin.timestamp },
     unichainSepolia: { ...uniApplied, secondsAfterOrigin: uniApplied.timestamp - origin.timestamp },
     destinationTimestampDifferenceSeconds: skew < 0n ? -skew : skew,
@@ -172,7 +165,9 @@ const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--dry-run") {
   const tmpdir = resolve(".tmp");
   mkdirSync(tmpdir, { recursive: true });
-  const result = spawnSync("forge", ["test", "--offline", "--color", "never", "--match-test", "testDryRunDemo", "-vv"], {
+  const solc = process.env.REVOKECASCADE_SOLC?.trim();
+  const compiler = solc ? ["--use", solc, "--offline"] : [];
+  const result = spawnSync("forge", ["test", ...compiler, "--color", "never", "--match-test", "testDryRunDemo", "-vv"], {
     stdio: "inherit",
     env: { ...process.env, TMPDIR: tmpdir },
   });

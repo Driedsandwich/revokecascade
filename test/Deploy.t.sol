@@ -29,6 +29,9 @@ contract DeploymentTest is Test {
         uint256 localKey = uint256(keccak256("RevokeCascade deployment test account"));
         address deployer = vm.addr(localKey);
         vm.setEnv("DEPLOYER_PRIVATE_KEY", vm.toString(localKey));
+        vm.setEnv("VAULT_DEPLOY_WEI", "4");
+        vm.setEnv("ALLOWANCE_DEPLOY_WEI", "5");
+        vm.setEnv("REACTIVE_DEPLOY_WEI", "6");
         vm.deal(deployer, 1 ether);
         bytes memory proxyCode = address(new MockCallbackProxy()).code;
         vm.etch(BASE_PROXY, proxyCode);
@@ -38,11 +41,13 @@ contract DeploymentTest is Test {
         vm.chainId(BASE);
         (RoleVault vault, DemoToken vaultAsset) = new DeployBaseVault().run();
         assertEq(vaultAsset.balanceOf(address(vault)), 100 ether);
+        assertEq(address(vault).balance, 4 wei);
         vm.setEnv("VAULT_ADDRESS", vm.toString(address(vault)));
 
         vm.chainId(UNI);
         (ManagedAllowance manager, DemoToken managerAsset) = new DeployUnichainAllowance().run();
         assertEq(managerAsset.balanceOf(address(manager)), 100 ether);
+        assertEq(address(manager).balance, 5 wei);
         vm.setEnv("ALLOWANCE_MANAGER_ADDRESS", vm.toString(address(manager)));
 
         vm.chainId(BASE);
@@ -55,6 +60,7 @@ contract DeploymentTest is Test {
         vm.chainId(LASNA);
         CascadeReactive reactive = new DeployCascade().run();
         vm.setEnv("CASCADE_REACTIVE_ADDRESS", vm.toString(address(reactive)));
+        assertEq(address(reactive).balance, 6 wei);
         assertFalse(reactive.isReactVm());
         assertEq(reactive.roster(), address(roster));
         assertEq(reactive.vault(), address(vault));
@@ -78,9 +84,9 @@ contract DeploymentTest is Test {
         assertEq(MockCallbackProxy(payable(BASE_PROXY)).debt(address(vault)), 0);
         assertEq(MockCallbackProxy(payable(UNI_PROXY)).debt(address(manager)), 0);
         assertEq(service.debt(address(reactive)), 0);
-        assertEq(address(vault).balance, 4 wei);
-        assertEq(address(manager).balance, 4 wei);
-        assertEq(address(reactive).balance, 4 wei);
+        assertEq(address(vault).balance, 8 wei);
+        assertEq(address(manager).balance, 9 wei);
+        assertEq(address(reactive).balance, 10 wei);
 
         vm.prank(BASE_PROXY);
         vault.grant(deployer, address(0xDE1));
@@ -93,6 +99,13 @@ contract DeploymentTest is Test {
         DeployBaseVault script = new DeployBaseVault();
         vm.chainId(UNI);
         vm.expectRevert(abi.encodeWithSelector(TestnetScript.WrongChain.selector, BASE, UNI));
+        script.run();
+    }
+
+    function testDeployCascadeRejectsMissingService() public {
+        DeployCascade script = new DeployCascade();
+        vm.chainId(LASNA);
+        vm.expectRevert(abi.encodeWithSelector(TestnetScript.MissingContract.selector, SERVICE));
         script.run();
     }
 }

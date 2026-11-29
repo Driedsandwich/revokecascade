@@ -13,6 +13,7 @@ contract ManagedAllowance is ManagedPermission {
     uint256 public immutable grantAmount;
 
     constructor(address proxy, address reactiveDeployer, IERC20 asset_, uint256 amount)
+        payable
         ManagedPermission(proxy, reactiveDeployer)
     {
         if (address(asset_) == address(0)) revert AddressRequired();

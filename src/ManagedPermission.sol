@@ -23,7 +23,7 @@ abstract contract ManagedPermission is AbstractCallback {
 
     mapping(address subject => Permission) public permissions;
 
-    constructor(address proxy, address reactiveDeployer) AbstractCallback(proxy) {
+    constructor(address proxy, address reactiveDeployer) payable AbstractCallback(proxy) {
         if (proxy == address(0) || reactiveDeployer == address(0)) revert AddressRequired();
         // The callback proxy identifies the Reactive deployer in the first ABI argument.
         rvm_id = reactiveDeployer;

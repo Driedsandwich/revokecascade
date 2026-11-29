@@ -2,9 +2,9 @@
 pragma solidity 0.8.28;
 
 import {console2} from "forge-std/console2.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
 import {CascadeFixture, TestTransport} from "./CascadeFixture.sol";
-import {ManagedPermission} from "../src/ManagedPermission.sol";
 
 contract RevocationGasTest is CascadeFixture {
     IReactive.LogRecord private origin;
@@ -26,20 +26,30 @@ contract RevocationGasTest is CascadeFixture {
     }
 
     function testGasBaseVaultRevocation() public {
-        _measureDestination(BASE, address(vault));
+        Vm.Log[] memory logs = _react(origin);
+        _measureDestination(_callback(logs[0]));
     }
 
     function testGasUnichainAllowanceRevocation() public {
-        _measureDestination(UNI, address(manager));
+        Vm.Log[] memory logs = _react(origin);
+        _measureDestination(_callback(logs[1]));
     }
 
-    function _measureDestination(uint256 chain, address target) private {
-        bytes memory payload = abi.encodeCall(ManagedPermission.revoke, (address(0), SUBJECT, uint64(1)));
-        TestTransport.Callback memory callback = TestTransport.Callback(chain, target, 150_000, payload);
+    function testGasBaseVaultGrant() public {
+        Vm.Log[] memory logs = _react(_grantLog(OTHER, 1));
+        _measureDestination(_callback(logs[0]));
+    }
+
+    function testGasUnichainAllowanceGrant() public {
+        Vm.Log[] memory logs = _react(_grantLog(OTHER, 2));
+        _measureDestination(_callback(logs[0]));
+    }
+
+    function _measureDestination(TestTransport.Callback memory callback) private {
         uint256 beforeDelivery = gasleft();
         _deliver(callback);
         uint256 used = beforeDelivery - gasleft();
-        assertLt(used, 150_000);
-        console2.log("revocation callback delivery, mock caller measurement", used);
+        assertLt(used, callback.gasLimit);
+        console2.log("callback delivery, mock caller measurement", used);
     }
 }

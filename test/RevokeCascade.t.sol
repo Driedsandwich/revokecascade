@@ -312,6 +312,30 @@ contract RevokeCascadeTest is CascadeFixture {
         _assertDenied(SUBJECT);
     }
 
+    function testCallbackGasAfterProxyOverheadControlsDeliveryAndPayment() public {
+        Vm.Log[] memory logs = _react(_grantLog(SUBJECT, 2));
+        TestTransport.Callback memory callback = _callback(logs[0]);
+        MockCallbackProxy proxy = MockCallbackProxy(payable(UNI_PROXY));
+        vm.txGasPrice(1 wei);
+        vm.deal(address(manager), 1 ether);
+        uint256 proxyBalance = address(proxy).balance;
+
+        proxy.setOverhead(callback.gasLimit - 2_000);
+        vm.expectRevert(bytes(""));
+        proxy.deliver(callback.target, callback.gasLimit, callback.payload, RVM_ID);
+        assertEq(manager.allowanceOf(SUBJECT), 0);
+        assertEq(address(proxy).balance, proxyBalance);
+        assertEq(address(manager).balance, 1 ether);
+
+        proxy.setOverhead(callback.gasLimit - 100_000);
+        _deliver(callback);
+        assertEq(manager.allowanceOf(SUBJECT), 5 ether);
+        uint256 payment = address(proxy).balance - proxyBalance;
+        assertGt(payment, 0);
+        assertLt(payment, 100_000);
+        assertEq(address(manager).balance, 1 ether - payment);
+    }
+
     function testTokenApprovalFailureRollsBackCallbackAndCanBeRetried() public {
         _applyGrant(SUBJECT, 2);
         Vm.Log[] memory logs = _react(_revokeLog(SUBJECT));

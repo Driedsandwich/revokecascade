@@ -5,8 +5,11 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { type Address, type Hex, decodeFunctionData, encodeFunctionResult, keccak256, stringToHex, zeroHash } from "viem";
-import { permissionAbi, rosterAbi } from "./contracts.ts";
+import {
+  type Address, type Hex, decodeFunctionData, encodeAbiParameters, encodeEventTopics,
+  encodeFunctionResult, keccak256, stringToHex, zeroHash,
+} from "viem";
+import { permissionAbi, revocationApplied, rosterAbi } from "./contracts.ts";
 import { exposure, grantsOf, rpcClient, subjectAddress } from "./reader.ts";
 
 const roster = "0x1111111111111111111111111111111111111111";
@@ -16,6 +19,8 @@ const mixed = "0x4444444444444444444444444444444444444444";
 const pending = "0x5555555555555555555555555555555555555555";
 const unknown = "0x6666666666666666666666666666666666666666";
 const reason = stringToHex("done", { size: 32 });
+const txHash = keccak256(stringToHex("Base revocation"));
+const blockHash = keccak256(stringToHex("Base block"));
 
 function fixtureCall(chain: number, to: Address, data: Hex): Hex {
   if (to === roster && chain === 84532) {
@@ -66,13 +71,25 @@ async function withRpcFixture(run: (config: { baseUrl: string; uniUrl: string })
     const { id, method, params } = JSON.parse(input);
     const chain = request.url === "/base" ? 84532 : 1301;
     try {
-      let result: Hex;
+      let result: unknown;
       if (method === "eth_chainId") result = `0x${chain.toString(16)}`;
       else if (method === "eth_blockNumber") result = "0x81";
       else if (method === "eth_call") {
         const [{ to, data }, block] = params;
         assert.equal(block, "0x81");
         result = fixtureCall(chain, to, data);
+      } else if (method === "eth_getLogs") {
+        const topics = encodeEventTopics({
+          abi: [revocationApplied], args: { subject: mixed, attempt: 1n },
+        });
+        assert.deepEqual(params, [{
+          address: chain === 84532 ? vault : manager, fromBlock: "0x80", toBlock: "0x81", topics,
+        }]);
+        result = chain === 84532 ? [{
+          address: vault, topics, data: encodeAbiParameters([{ type: "uint64" }], [100n]),
+          blockHash, transactionHash: txHash, blockNumber: "0x81",
+          logIndex: "0x0", transactionIndex: "0x0", removed: false,
+        }] : [];
       } else {
         throw new Error(`Unexpected RPC method ${method}`);
       }
@@ -140,5 +157,24 @@ test("CLI and all read-only MCP tools run end to end against simulated RPC", asy
     } finally {
       await client.close();
     }
+  });
+});
+
+test("CLI reports destination event evidence for the current Roster attempt", async () => {
+  await withRpcFixture(async ({ baseUrl, uniUrl }) => {
+    const env = { ROSTER_ADDRESS: roster, BASE_SEPOLIA_RPC_URL: baseUrl, UNICHAIN_SEPOLIA_RPC_URL: uniUrl };
+    const { stdout, stderr } = await promisify(execFile)(
+      process.execPath, ["agent/cli.ts", "who", mixed, "--from-blocks", "128", "128"], { env },
+    );
+    assert.equal(stderr, "");
+    const { grants, destinationEvents } = JSON.parse(stdout);
+    assert.deepEqual(grants.map((grant: { status: string }) => grant.status), ["revoked", "revocation_pending"]);
+    assert.deepEqual(destinationEvents, [{
+      scopeId: 1, chainId: 84532, target: vault, event: "RevocationApplied", attempt: "1",
+      fromBlock: "128", throughBlock: "129", status: "found", blockHash, blockNumber: "129", txHash,
+    }, {
+      scopeId: 2, chainId: 1301, target: manager, event: "RevocationApplied", attempt: "1",
+      fromBlock: "128", throughBlock: "129", status: "not_found",
+    }]);
   });
 });
