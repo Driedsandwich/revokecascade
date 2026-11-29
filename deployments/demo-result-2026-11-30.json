@@ -1,0 +1,85 @@
+{
+  "subject": "0x5555555555555555555555555555555555555555",
+  "grants": [
+    {
+      "scope": 1,
+      "txHash": "0x28325ad8a0824fb5ab15154bdabbb5bc1c777f5052bd4cde7c324da2e023850a",
+      "applied": {
+        "txHash": "0x969f4a7511b95e668d3a9496f968c1d50913a0af62d1ca1ed2bf359ddf9b4e9a",
+        "blockNumber": "65241811",
+        "timestamp": "1795970231"
+      }
+    },
+    {
+      "scope": 2,
+      "txHash": "0x2c869ce6cfc751062ffd5aedcbab453ad91a4f3e26c78cb3d3edc789c6e1a855",
+      "applied": {
+        "txHash": "0xc6383ac58e61b0ea9ab2f18ff59b8a8ac2235ac8f44d6766ad7851028add6f69",
+        "blockNumber": "69117807",
+        "timestamp": "1795970235"
+      }
+    }
+  ],
+  "simulationsBefore": "both succeeded",
+  "origin": {
+    "txHash": "0xc93c36742e62aec5b4688a99eaf23ef93313825bc43adfcc1d4f1d51f42b7d58",
+    "blockNumber": "65241862",
+    "timestamp": "1795970241",
+    "attempt": "1"
+  },
+  "lasna": {
+    "txHash": "0xe1102aa4159a5d9e8162b3c59ace80b1fbcdc7cb9a55218a5f8991462448f7d4",
+    "blockNumber": "9549459",
+    "timestamp": "1795970241"
+  },
+  "evidence": "destination_events",
+  "baseSepolia": {
+    "txHash": "0x2fbf1f503873f96f8dcad2c8b6bc0d059a664e6970660fcf03a93a3b38d74c06",
+    "blockNumber": "65241870",
+    "timestamp": "1795970242",
+    "secondsAfterOrigin": "1"
+  },
+  "unichainSepolia": {
+    "txHash": "0xe7f0313e35f74c94c914f0cd9a89dfc5ac2a71afe19cbdab33e969b23ebf49a1",
+    "blockNumber": "69117816",
+    "timestamp": "1795970244",
+    "secondsAfterOrigin": "3"
+  },
+  "destinationTimestampDifferenceSeconds": "2",
+  "simulationsAfter": "both reverted",
+  "state": {
+    "subject": "0x5555555555555555555555555555555555555555",
+    "roster": "0x503A647D08cE4362FBc23551e76407bc58CcCC58",
+    "originChainId": 84532,
+    "originBlock": "65241890",
+    "attempt": "1",
+    "reason": "0x64656d6f3a20656e676167656d656e7420656e64656400000000000000000000",
+    "grants": [
+      {
+        "scopeId": 1,
+        "chainId": 84532,
+        "role": "VAULT_OPERATOR",
+        "target": "0xF2B32EEcB648242da80Ea8DDBFEca90E466E4d36",
+        "blockNumber": "65241895",
+        "lastAppliedAttempt": "1",
+        "revokedAt": "1795970242",
+        "status": "revoked",
+        "exposed": false,
+        "reason": "Destination recorded a revocation."
+      },
+      {
+        "scopeId": 2,
+        "chainId": 1301,
+        "role": "TOKEN_ALLOWANCE",
+        "target": "0x7DCe731379778e4D36AfA3CdB6074b48c65Efc3f",
+        "blockNumber": "69117818",
+        "lastAppliedAttempt": "1",
+        "revokedAt": "1795970244",
+        "allowance": "0",
+        "status": "revoked",
+        "exposed": false,
+        "reason": "Destination recorded a revocation."
+      }
+    ]
+  }
+}

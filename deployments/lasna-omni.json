@@ -1,0 +1,41 @@
+{
+  "deployer": "0x4e518f0df5449C77C927D0229d86fBf824B1AEC7",
+  "chainIds": {
+    "baseSepolia": 84532,
+    "unichainSepolia": 1301,
+    "lasna": 5318007
+  },
+  "providers": {
+    "vaultProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585",
+    "allowanceProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1",
+    "system": "0x8888888888888888888888888888888888888888"
+  },
+  "depositWei": {
+    "vault": "300000000000000",
+    "allowanceManager": "300000000000000",
+    "reactive": "150000000000000000"
+  },
+  "addresses": {
+    "roster": "0x503A647D08cE4362FBc23551e76407bc58CcCC58",
+    "reactive": "0xe6e4540986B092d2998E16fCdB68c67643f621E8",
+    "baseToken": "0x98305a09d209151CF7aBaDeb538F210949c4FdCf",
+    "uniToken": "0x184778175c2BA99f20E7E8455b276d0E081A4cfB",
+    "vault": "0xF2B32EEcB648242da80Ea8DDBFEca90E466E4d36",
+    "allowanceManager": "0x7DCe731379778e4D36AfA3CdB6074b48c65Efc3f"
+  },
+  "transactions": {
+    "roster": "0x6e82fc73cafa771f1f144b7d6c6693b2270c7121aa05e3ce6d0b60ce2329705d",
+    "reactive": "0x5b2d82d40a6a8ad1a8650dfca485496a272572e52842fde285afaaf03d0bf445",
+    "baseToken": "0x51c4ffa703f3ed48524c8f781f82dcd533b4ca92d540551fea1d0aeb9e97a9d1",
+    "uniToken": "0xc82570e7f6134fe7a3c61fb1e661b26139cdac148967c111ed7412f5620789c2",
+    "vault": "0xe1233cde6334c47fca3ebe64ea0f04ad9eed6d7797d846c81c472e1506301fb9",
+    "allowanceManager": "0x4ae9abbdf68b0a29247daa72722e94ce1e89dc8ac4d8013b6e276644c8abc409",
+    "loadVault": "0x960a748e1618007e6554d29455e29e9c62dacf3257637c0c23ec81416fb7c851",
+    "loadAllowanceManager": "0x6f842ab8f04276d507af6a7e9c5021af779f4a7ef60727499f2f0bcf3e61e0d5",
+    "configureReactive": "0xf2234b8e5a49bc4228a54518a798ff8ecd979d1511c6c249d47ac6f2213b21a0",
+    "configureRoster": "0x725b920a68446aa5079c5a3ce3b77832011060469c16924daff7ac91501567e4",
+    "fundReactive": "0xf790f30253855c8218d6dc8f0f99543d492e36d8516049c94f7bb05fe8280514",
+    "fundVault": "0x4f3a4042452cc1a2185fb0e09531beb6e6f7df18c6834b42212b86e10e923fd8",
+    "fundAllowanceManager": "0xc16b526b0903d85458b4c674bf03ccdbe69a3b272dfb74790338f1f580bd7cfe"
+  }
+}
