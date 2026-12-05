@@ -2,6 +2,23 @@
 
 RevokeCascade is a personal offboarding tool for the Reactive Network **Set It and Forget It** track. I record a delegate's permissions in a Base Sepolia Roster, then revoke that delegate once when an engagement ends or a key is compromised. Reactive fans the revocation out to a Base Sepolia vault and a Unichain Sepolia token allowance manager. The CLI and MCP server show which permissions still work, which destinations have acknowledged the revocation, and which checks remain unverified.
 
+## Testnet run
+
+One run on 2026-11-29 UTC on Base Sepolia, Unichain Sepolia and Reactive Lasna. A delegate was granted a vault role on Base Sepolia and a token allowance on Unichain Sepolia, and the delegate's simulated vault withdrawal and token spend both succeeded. The owner then called `Roster.revoke` once (attempt 1). Lasna requested the revocation and both destinations recorded it: the Base Sepolia vault 1 s and the Unichain Sepolia allowance manager 3 s after the origin block timestamp, 2 s apart from each other. Both of those simulations reverted afterwards, and the state read reports both scopes revoked with a zero allowance.
+
+| Step | Chain | Transaction |
+| --- | --- | --- |
+| `Roster.revoke` (attempt 1) | Base Sepolia | `0xc93c3674…7d58` |
+| Lasna reaction | Lasna | `0xe1102aa4…f7d4` |
+| Revocation applied at the vault | Base Sepolia | `0x2fbf1f50…4c06` |
+| Revocation applied at the allowance manager | Unichain Sepolia | `0xe7f0313e…49a1` |
+
+Block timestamps have one-second resolution and the chains keep independent clocks; this is one run, not a distribution. The record lists some later block numbers in its state read than in the transaction entries, and `deployments/DEMO_RUN_2026-11-30.md` gives both with their JSON paths.
+
+Records: [`deployments/DEMO_RUN_2026-11-30.md`](deployments/DEMO_RUN_2026-11-30.md) (addresses, full hashes, timestamps), [`deployments/demo-result-2026-11-30.json`](deployments/demo-result-2026-11-30.json) (demo runner output) and [`deployments/lasna-omni.json`](deployments/lasna-omni.json) (deployment transactions).
+
+Demo video: https://youtu.be/gxfftHOi4HM
+
 ## Why Reactive
 
 The Roster transaction records an intent on Base Sepolia. The Omni system contract delivers that event to CascadeReactive on Lasna. CascadeReactive tracks the delegate's scopes and requests one authenticated callback per affected destination. A cron job would need to poll and index origin events. An external keeper or bot would need a trusted signing path at each destination, plus continuous operation and funding. In this design the destination contracts accept permission changes through the official callback proxies and the deployed CascadeReactive contract address, so the owner can trigger the cascade without operating a watcher or maintaining signer keys on both destinations.
@@ -122,7 +139,7 @@ The runner records both grant callbacks, submits one Roster revocation, and look
 
 Set `LASNA_RPC_URL` and `CASCADE_REACTIVE_ADDRESS` to include Lasna telemetry. The runner calls `eth_getLogs` on the deployed CascadeReactive address and matches `RevocationRequested` by subject, attempt and Base Sepolia transaction hash. The `lasna` field contains the request transaction hash, block number and timestamp when observed. It is `null` when telemetry is unavailable. Each destination's `RevocationApplied` receipt confirms execution on that chain.
 
-Retain the deployment addresses, the origin and destination transaction hashes, the Lasna hash when observed, the public repo URL and the video link for the submission. Public testnet deployment, funding, subscription delivery, callback execution and latency remain unverified.
+The deployment addresses, the origin and destination transaction hashes, the Lasna hash and the demo video link for one testnet run are under Testnet run above and in `deployments/`. That run recorded the public testnet deployment, funding, subscription delivery to Lasna, both destination callbacks and block-timestamp timing for one revocation. Latency over repeated runs, proxy gas overhead and billing are not recorded.
 
 ## CLI and MCP for agents
 
@@ -155,4 +172,4 @@ Configure your MCP client to run `node /absolute/path/to/RevokeCascade/agent/mcp
 - `mirror(subject)` on the deployed CascadeReactive contract on Lasna returns the scope mask and last attempt processed there.
 - Each callback requires the configured proxy and the immutable CascadeReactive sender address. The Roster is single-owner, the two routes are fixed, and a revoked address needs replacement by a new delegate address.
 - Debt or delivery failure can leave a permission active. The owner can retry with a new Roster attempt after recovery. The reader reports the available destination state and marks unreadable scopes as unknown.
-- The deployer, vault and allowance manager use testnet funds and demo tokens. Public network timing, proxy gas overhead and billing behavior require live verification.
+- The deployer, vault and allowance manager use testnet funds and demo tokens. Public network timing is recorded for one run only; proxy gas overhead and billing behavior still require live verification.
