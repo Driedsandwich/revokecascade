@@ -15,7 +15,7 @@ for (const tool of tools) {
     tool.name,
     {
       description: tool.description,
-      inputSchema: { subject: z.string().describe("The wallet address to check on both testnets.") },
+      inputSchema: z.object({ subject: z.string().describe("The wallet address to check on both testnets.") }).strict(),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async ({ subject }) => {
