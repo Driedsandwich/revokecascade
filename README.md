@@ -98,6 +98,8 @@ Install Forge, Cast and jq, then run the deployment script from the repo root. I
 
 ```sh
 ./tools/bootstrap.sh
+# First run only: set aside the committed record of our own testnet run
+mv -n deployments/lasna-omni.json deployments/lasna-omni.recorded.json
 bash script/deploy-omni.sh
 ```
 
